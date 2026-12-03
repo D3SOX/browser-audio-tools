@@ -1,20 +1,28 @@
 /* ===== View Transitions for Theme Toggle ===== */
-::view-transition-old(root),
-::view-transition-new(root) {
+::view-transition-old(root) {
   animation: none;
   mix-blend-mode: normal;
-}
-
-::view-transition-old(root) {
   z-index: 1;
 }
 
+/* Reveal the new theme as a circle growing from the top-right corner.
+   A circle() percentage radius resolves against hypot(w, h) / sqrt(2), so
+   142% covers the whole viewport. Declaring it in CSS (rather than via
+   element.animate() after transition.ready) keeps the clip applied on every
+   frame from the first to the last, which avoids flashes in Firefox. */
 ::view-transition-new(root) {
+  animation: theme-reveal 800ms cubic-bezier(0.4, 0, 0.6, 1) both;
+  mix-blend-mode: normal;
   z-index: 9999;
 }
 
-.is-firefox::view-transition-new(root) {
-  clip-path: circle(0px at 100% 0);
+@keyframes theme-reveal {
+  from {
+    clip-path: circle(0 at 100% 0);
+  }
+  to {
+    clip-path: circle(142% at 100% 0);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

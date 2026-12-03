@@ -81,42 +81,8 @@ export function useTheme() {
         return;
       }
 
-      // Firefox detection for flicker workaround
-      const isFirefox = navigator.userAgent.includes('Firefox');
-      if (isFirefox) {
-        document.documentElement.classList.add('is-firefox');
-      }
-
-      const transition = document.startViewTransition(applyTheme);
-
-      transition.ready.then(() => {
-        const x = window.innerWidth;
-        // Math.hypot returns the Euclidean distance from (0,0) to (x, window.innerHeight),
-        // effectively giving the farthest distance from the top-right corner to any corner of the viewport.
-        // This is used to ensure the animated circle covers the entire screen.
-        const maxRadius = Math.hypot(x, window.innerHeight);
-
-        const opts: KeyframeAnimationOptions = {
-          duration: 800,
-          easing: 'cubic-bezier(0.4, 0, 0.6, 1)',
-          pseudoElement: '::view-transition-new(root)',
-        };
-
-        // Firefox needs fill:none to avoid end flicker
-        if (!isFirefox) {
-          opts.fill = 'forwards';
-        }
-
-        document.documentElement.animate(
-          {
-            clipPath: [
-              `circle(0px at ${x}px 0px)`,
-              `circle(${maxRadius}px at ${x}px 0px)`,
-            ],
-          },
-          opts,
-        );
-      });
+      // The reveal animation is defined in CSS (styles.css).
+      document.startViewTransition(applyTheme);
     },
     [isBrowser],
   );
