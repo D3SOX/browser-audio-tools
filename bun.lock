@@ -9,7 +9,7 @@
         "fflate": "^0.8.4",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
-        "wavesurfer.js": "^8.1.1",
+        "wavesurfer.js": "^8.1.2",
       },
       "devDependencies": {
         "@astrojs/check": "^0.9.12",
@@ -830,7 +830,7 @@
 
     "vscode-uri": ["vscode-uri@3.2.0", "", {}, "sha512-m2gXo3bn0G1kT9InzMf07fTbqMbGtyckj3bH5ktLO+1Ssv+yiATZ4dhwaQv9UZWxJh6E9IFGnQyjgWVDWVBDrg=="],
 
-    "wavesurfer.js": ["wavesurfer.js@8.1.1", "", {}, "sha512-Bcs4PqL9FKO6UfKBYW2VdDA0uK14TIYMZ2qEouyGKJNRQq4f0Xk9gMHZVyvCTRFtm0lDa16s54C21sAHmZTk+g=="],
+    "wavesurfer.js": ["wavesurfer.js@8.1.2", "", {}, "sha512-c/hjdqWqoWTleFKJCnS4Ip0k0mvEDnT+mLpn3SGAcMUEn29rWCdYeFiZ5y4w4WCzImPjnU5xiQzKJMKkOBXFgg=="],
 
     "webidl-conversions": ["webidl-conversions@3.0.1", "", {}, "sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ=="],
 
