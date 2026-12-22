@@ -1,4 +1,4 @@
-import { FFmpeg } from '@ffmpeg/ffmpeg';
+import { FFFSType, FFmpeg } from '@ffmpeg/ffmpeg';
 import { getCoreURLs } from './ffmpegCore';
 
 export type ProgressCallback = (progress: { percent: number }) => void;
@@ -69,18 +69,26 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
   return ffmpeg;
 }
 
+/**
+ * How many bytes of files a job loads into memory. FFmpeg reads the files after
+ * that from the disk, which is slow because it does so in small steps.
+ */
+const MAX_LOADED_BYTES = 1024 ** 3;
+
+/** Returns a unique path that is deleted when the job ends. */
 type TempFile = (extension: string) => string;
+
+/** Makes a file available to FFmpeg until the job ends. Returns its path. */
+type AddInput = (file: Blob, filename?: string) => Promise<string>;
 
 /**
  * Run a job with exclusive access to FFmpeg. ffmpeg.wasm has one worker and
  * one in-memory file system, so overlapping jobs would mix up progress events
  * and could delete each other's files. Jobs run one after another instead.
- *
- * `tempFile` returns a unique path that is deleted when the job ends.
  */
 function withFFmpeg<T>(
   signal: AbortSignal | undefined,
-  job: (ff: FFmpeg, tempFile: TempFile) => Promise<T>,
+  job: (ff: FFmpeg, tempFile: TempFile, addInput: AddInput) => Promise<T>,
 ): Promise<T> {
   const run = jobQueue.then(async () => {
     signal?.throwIfAborted();
@@ -98,15 +106,40 @@ function withFFmpeg<T>(
       files.push(name);
       return name;
     };
+    const mounts: string[] = [];
+    let loadedBytes = 0;
+    const addInput: AddInput = async (file, filename = '') => {
+      if (loadedBytes + file.size <= MAX_LOADED_BYTES) {
+        loadedBytes += file.size;
+        const path = tempFile(getExtension(filename));
+        await ff.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        return path;
+      }
+      tempFileCounter += 1;
+      const directory = `input_${tempFileCounter}`;
+      const name = `file.${getExtension(filename)}`;
+      await ff.createDir(directory);
+      mounts.push(directory);
+      const blobs = [{ name, data: file }];
+      await ff.mount(FFFSType.WORKERFS, { blobs }, directory);
+      return `${directory}/${name}`;
+    };
     try {
-      return await job(ff, tempFile);
+      return await job(ff, tempFile, addInput);
     } catch (error) {
       signal?.throwIfAborted();
       throw error;
     } finally {
       signal?.removeEventListener('abort', stop);
-      // Some files never get created (e.g. output of a failed run).
-      await Promise.allSettled(files.map((name) => ff.deleteFile(name)));
+      // Some files never got created (e.g. output of a failed run) or are
+      // already deleted.
+      await Promise.allSettled([
+        ...files.map((name) => ff.deleteFile(name)),
+        ...mounts.map(async (directory) => {
+          await ff.unmount(directory);
+          await ff.deleteDir(directory);
+        }),
+      ]);
     }
   });
   jobQueue = run.catch(() => {});
@@ -122,18 +155,6 @@ function getExtension(filename: string): string {
 
 function getBaseName(filename: string): string {
   return filename.replace(/\.[^.]+$/, '');
-}
-
-/** Hand a file to FFmpeg. This transfers the buffer, which empties `data`. */
-async function writeInput(
-  ff: FFmpeg,
-  tempFile: TempFile,
-  data: Uint8Array,
-  filename: string,
-): Promise<string> {
-  const path = tempFile(getExtension(filename));
-  await ff.writeFile(path, data);
-  return path;
 }
 
 /**
@@ -186,6 +207,7 @@ function formatLogDetails(logs: string[]): string {
   return logs.length > 0 ? ` Details: ${logs.slice(-10).join(' | ')}` : '';
 }
 
+/** Read a finished file and delete it to free its memory. */
 async function readOutput(
   ff: FFmpeg,
   path: string,
@@ -195,6 +217,7 @@ async function readOutput(
   if (!(data instanceof Uint8Array) || data.length === 0) {
     throw new Error(`FFmpeg produced an empty file.${formatLogDetails(logs)}`);
   }
+  await ff.deleteFile(path);
   return data;
 }
 
@@ -706,15 +729,14 @@ export function detectImageMimeType(data: Uint8Array): ImageMimeType {
 }
 
 export function addNoiseAndConcat(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   options: NoiseOptions,
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const source = await probe(ff, tempFile, inputPath);
-    const format = resolveFormat(options.format, source, inputFilename);
+    const format = resolveFormat(options.format, source, input.name);
     const config = FORMAT_CONFIG[format];
     const outputPath = tempFile(config.ext);
 
@@ -758,7 +780,7 @@ export function addNoiseAndConcat(
     );
     return {
       data: await readOutput(ff, outputPath, logs),
-      filename: `${getBaseName(inputFilename)}_noise.${config.ext}`,
+      filename: `${getBaseName(input.name)}_noise.${config.ext}`,
       mime: config.mime,
     };
   });
@@ -781,12 +803,11 @@ export interface TagInfo {
 
 /** Read the tags and, if possible, the cover art of a file. */
 export function readTags(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   { signal }: JobOptions = {},
 ): Promise<TagInfo> {
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const { tags, coverIndex } = await probe(ff, tempFile, inputPath);
     if (coverIndex === null) return { tags, cover: null };
     try {
@@ -802,12 +823,11 @@ export function readTags(
 }
 
 export function extractCover(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const { coverIndex } = await probe(ff, tempFile, inputPath);
     if (coverIndex === null) {
       throw new Error('No embedded cover art found.');
@@ -817,7 +837,7 @@ export function extractCover(
     const mime = detectImageMimeType(cover);
     return {
       data: cover,
-      filename: `${getBaseName(inputFilename)}_cover.${IMAGE_EXTENSIONS[mime]}`,
+      filename: `${getBaseName(input.name)}_cover.${IMAGE_EXTENSIONS[mime]}`,
       mime,
     };
   });
@@ -868,21 +888,20 @@ export type CoverChange<Image> = Image | 'keep' | 'remove';
  * composer or lyrics, stay in the file.
  */
 export function retagAudio(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   metadata: Partial<ID3Metadata>,
-  cover: CoverChange<Uint8Array>,
+  cover: CoverChange<Blob>,
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
-  const extension = getExtension(inputFilename);
+  const extension = getExtension(input.name);
   const format = TAGGABLE_FORMATS[extension];
   if (!format) {
     return Promise.reject(
       new Error(`Editing tags of ".${extension}" files is not supported.`),
     );
   }
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const outputPath = tempFile(extension);
     const source = await probe(ff, tempFile, inputPath);
 
@@ -891,7 +910,7 @@ export function retagAudio(
     if (cover === 'keep') {
       coverArgs = await keepCoverArgs(ff, tempFile, format, inputPath, source);
     } else if (cover !== 'remove') {
-      const coverPath = await writeInput(ff, tempFile, cover, 'cover.img');
+      const coverPath = await addInput(cover);
       // Ogg gets the image as a tag instead of a stream.
       if (!isOggFormat(format)) args.push('-i', coverPath);
       coverArgs = await embedCoverArgs(ff, format, '1:v', coverPath);
@@ -914,7 +933,7 @@ export function retagAudio(
     const logs = await exec(ff, args, onProgress);
     return {
       data: await readOutput(ff, outputPath, logs),
-      filename: `${getBaseName(inputFilename)}_retagged.${extension}`,
+      filename: `${getBaseName(input.name)}_retagged.${extension}`,
       mime: FORMAT_CONFIG[format].mime,
     };
   });
@@ -983,16 +1002,17 @@ async function getLoudnessFilter(
 
 export interface ConvertTagging {
   /** Take all tags and the cover art from this file instead of the input. */
-  source?: { data: Uint8Array; filename: string } | null;
+  source?: File | null;
   /** Tags to change afterwards */
   tags?: Partial<ID3Metadata>;
-  cover?: Uint8Array | null;
+  cover?: Blob | null;
 }
 
 /** Tag and cover arguments for a conversion. Adds the inputs they need. */
 async function convertTagsArgs(
   ff: FFmpeg,
   tempFile: TempFile,
+  addInput: AddInput,
   format: OutputFormat,
   input: { path: string; info: AudioInfo },
   tagging: ConvertTagging,
@@ -1001,8 +1021,7 @@ async function convertTagsArgs(
   let { path, info } = input;
   let inputIndex = 0;
   if (tagging.source) {
-    const { data, filename } = tagging.source;
-    path = await writeInput(ff, tempFile, data, filename);
+    path = await addInput(tagging.source, tagging.source.name);
     info = await probe(ff, tempFile, path);
     inputArgs.push('-i', path);
     inputIndex = 1;
@@ -1010,12 +1029,7 @@ async function convertTagsArgs(
 
   let coverArgs: string[];
   if (tagging.cover) {
-    const coverPath = await writeInput(
-      ff,
-      tempFile,
-      tagging.cover,
-      'cover.img',
-    );
+    const coverPath = await addInput(tagging.cover);
     // Ogg gets the image as a tag instead of a stream.
     if (!isOggFormat(format)) inputArgs.push('-i', coverPath);
     coverArgs = await embedCoverArgs(
@@ -1048,8 +1062,7 @@ async function convertTagsArgs(
 }
 
 export function convertAudio(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   options: GenericConvertOptions,
   tagging: ConvertTagging = {},
   { onProgress, signal }: JobOptions = {},
@@ -1057,8 +1070,8 @@ export function convertAudio(
   const { format, loudness, channels } = options;
   const config = FORMAT_CONFIG[format];
 
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const outputPath = tempFile(config.ext);
     const source = await probe(ff, tempFile, inputPath);
 
@@ -1066,6 +1079,7 @@ export function convertAudio(
     const tagsArgs = await convertTagsArgs(
       ff,
       tempFile,
+      addInput,
       format,
       { path: inputPath, info: source },
       tagging,
@@ -1113,7 +1127,7 @@ export function convertAudio(
     );
     return {
       data: await readOutput(ff, outputPath, logs),
-      filename: `${getBaseName(inputFilename)}.${config.ext}`,
+      filename: `${getBaseName(input.name)}.${config.ext}`,
       mime: config.mime,
     };
   });
@@ -1227,20 +1241,43 @@ export function guessTrimOutput(
   };
 }
 
-export function trimAudio(
-  input: Uint8Array,
-  inputFilename: string,
+export type Trim<Result> = (
+  options: TrimOptions,
+  onProgress?: ProgressCallback,
+) => Promise<Result>;
+
+/** Load a file once to cut any number of parts out of it. */
+export function withTrimmer<T>(
+  input: File,
+  signal: AbortSignal | undefined,
+  run: (trim: Trim<ProcessResult>) => Promise<T>,
+): Promise<T> {
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
+    const source = await probe(ff, tempFile, inputPath);
+    return run(createTrim(ff, tempFile, input.name, inputPath, source));
+  });
+}
+
+export const trimAudio = (
+  input: File,
   options: TrimOptions,
   { onProgress, signal }: JobOptions = {},
-): Promise<ProcessResult> {
-  const duration = options.endTime - options.startTime;
-  if (duration <= 0) {
-    return Promise.reject(new Error('Trim end time must be after start time.'));
-  }
+): Promise<ProcessResult> =>
+  withTrimmer(input, signal, (trim) => trim(options, onProgress));
 
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
-    const source = await probe(ff, tempFile, inputPath);
+function createTrim(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  inputFilename: string,
+  inputPath: string,
+  source: AudioInfo,
+): Trim<ProcessResult> {
+  return async (options, onProgress) => {
+    const duration = options.endTime - options.startTime;
+    if (duration <= 0) {
+      throw new Error('Trim end time must be after start time.');
+    }
 
     const inputExt = getExtension(inputFilename);
     const isVideo = VIDEO_EXTENSIONS.includes(inputExt);
@@ -1299,7 +1336,7 @@ export function trimAudio(
       filename: `${getBaseName(inputFilename)}_trimmed.${outputExt}`,
       mime: config?.mime ?? 'application/octet-stream',
     };
-  });
+  };
 }
 
 /**
@@ -1307,13 +1344,12 @@ export function trimAudio(
  * start or end is left out, as nothing would be on its other side.
  */
 export function findSilences(
-  input: Uint8Array,
-  inputFilename: string,
+  input: File,
   { threshold, duration }: { threshold: number; duration: number },
   { onProgress, signal }: JobOptions = {},
 ): Promise<number[]> {
-  return withFFmpeg(signal, async (ff, tempFile) => {
-    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
     const reportPath = tempFile('txt');
     await exec(
       ff,
@@ -1345,18 +1381,18 @@ export function findSilences(
 
 /** Join files in the given order. Tags are dropped, as they describe one track. */
 export function mergeAudio(
-  inputs: { data: Uint8Array; filename: string }[],
+  inputs: File[],
   options: MergeOptions,
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
   const config = FORMAT_CONFIG[options.format];
 
-  return withFFmpeg(signal, async (ff, tempFile) => {
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
     const outputPath = tempFile(config.ext);
     const args: string[] = [];
     const sources: AudioInfo[] = [];
-    for (const { data, filename } of inputs) {
-      const path = await writeInput(ff, tempFile, data, filename);
+    for (const input of inputs) {
+      const path = await addInput(input, input.name);
       sources.push(await probe(ff, tempFile, path));
       args.push('-i', path);
     }

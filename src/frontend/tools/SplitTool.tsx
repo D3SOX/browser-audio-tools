@@ -4,7 +4,7 @@ import {
   guessTrimOutput,
   processFiles,
   type TrimOptions,
-  trimAudio,
+  withTrimmer,
 } from '../api';
 import { ActionIcon } from '../components/ActionIcon';
 import { ActionsSection } from '../components/ActionsSection';
@@ -152,20 +152,21 @@ export function SplitTool({ onReset }: ToolProps) {
     const { base } = splitFilename(file.name);
     const digits = Math.max(2, String(parts.length).length);
     job.run(async (batchJob) => {
-      const result = await processFiles(
-        parts.map((part, i) => ({ ...part, name: `Part ${i + 1}` })),
-        `${base}_split.zip`,
-        async ({ start, end }, partJob, i) => {
-          const { blob, filename } = await trimAudio(
-            file,
-            { ...settings, ...NO_EDITS, startTime: start, endTime: end },
-            partJob,
-          );
-          const number = String(i + 1).padStart(digits, '0');
-          const { extension } = splitFilename(filename);
-          return { blob, filename: `${base}_${number}.${extension}` };
-        },
-        batchJob,
+      const result = await withTrimmer(file, batchJob.signal, (trim) =>
+        processFiles(
+          parts.map((part, i) => ({ ...part, name: `Part ${i + 1}` })),
+          `${base}_split.zip`,
+          async ({ start, end }, partJob, i) => {
+            const { blob, filename } = await trim(
+              { ...settings, ...NO_EDITS, startTime: start, endTime: end },
+              partJob.onProgress,
+            );
+            const number = String(i + 1).padStart(digits, '0');
+            const { extension } = splitFilename(filename);
+            return { blob, filename: `${base}_${number}.${extension}` };
+          },
+          batchJob,
+        ),
       );
       return {
         result,

@@ -1,10 +1,10 @@
-import { zipSync } from 'fflate';
+import { downloadZip } from 'client-zip';
 import {
   addNoiseAndConcat,
+  type ConvertTagging,
   type CoverChange,
   convertAudio as convertAudioLib,
   extractCover as extractCoverLib,
-  findSilences as findSilencesLib,
   type GenericConvertOptions,
   type ID3Metadata,
   type JobOptions,
@@ -14,8 +14,9 @@ import {
   type ProcessResult,
   readTags as readTagsLib,
   retagAudio as retagAudioLib,
+  type Trim,
   type TrimOptions,
-  trimAudio as trimAudioLib,
+  withTrimmer as withTrimmerLib,
 } from '../lib/audioProcessor';
 
 export type {
@@ -34,6 +35,7 @@ export type {
 } from '../lib/audioProcessor';
 export {
   FORMAT_CONFIG,
+  findSilences,
   guessOutputFormat,
   guessTrimOutput,
   TAGGABLE_FORMATS,
@@ -50,12 +52,6 @@ export interface FileTags {
   cover: Blob | null;
 }
 
-// The buffer is handed off to the FFmpeg worker, so read a fresh copy for every
-// call.
-async function readBytes(file: Blob): Promise<Uint8Array> {
-  return new Uint8Array(await file.arrayBuffer());
-}
-
 function toBlob(data: Uint8Array, type: string): Blob {
   // FFmpeg output is backed by a regular ArrayBuffer (never shared).
   return new Blob([data as Uint8Array<ArrayBuffer>], { type });
@@ -70,55 +66,28 @@ export async function addNoise(
   options: NoiseOptions,
   job?: JobOptions,
 ): Promise<FileResult> {
-  return toFileResult(
-    await addNoiseAndConcat(await readBytes(file), file.name, options, job),
-  );
+  return toFileResult(await addNoiseAndConcat(file, options, job));
 }
 
 export async function extractCover(
   file: File,
   job?: JobOptions,
 ): Promise<FileResult> {
-  return toFileResult(
-    await extractCoverLib(await readBytes(file), file.name, job),
-  );
+  return toFileResult(await extractCoverLib(file, job));
 }
 
 export async function readTags(file: File): Promise<FileTags> {
-  const { tags, cover } = await readTagsLib(await readBytes(file), file.name);
+  const { tags, cover } = await readTagsLib(file);
   return { tags, cover: cover && toBlob(cover, '') };
-}
-
-export interface TagChanges {
-  /** Take all tags and the cover art from this file. */
-  source: File | null;
-  /** Tags to change afterwards */
-  tags: Partial<ID3Metadata>;
-  cover: Blob | null;
 }
 
 export async function convertAudio(
   file: File,
   options: GenericConvertOptions,
-  { source, tags, cover }: TagChanges,
+  tagging?: ConvertTagging,
   job?: JobOptions,
 ): Promise<FileResult> {
-  return toFileResult(
-    await convertAudioLib(
-      await readBytes(file),
-      file.name,
-      options,
-      {
-        source: source && {
-          data: await readBytes(source),
-          filename: source.name,
-        },
-        tags,
-        cover: cover && (await readBytes(cover)),
-      },
-      job,
-    ),
-  );
+  return toFileResult(await convertAudioLib(file, options, tagging, job));
 }
 
 /** Convert a file the browser can't decode itself. */
@@ -135,7 +104,7 @@ export async function convertToWav(
       channels: 'auto',
       loudness: null,
     },
-    { source: null, tags: {}, cover: null },
+    undefined,
     job,
   );
   return blob;
@@ -147,55 +116,41 @@ export async function retagAudio(
   cover: CoverChange<Blob>,
   job?: JobOptions,
 ): Promise<FileResult> {
-  return toFileResult(
-    await retagAudioLib(
-      await readBytes(file),
-      file.name,
-      tags,
-      cover instanceof Blob ? await readBytes(cover) : cover,
-      job,
-    ),
+  return toFileResult(await retagAudioLib(file, tags, cover, job));
+}
+
+/** Load a file once to cut any number of parts out of it. */
+export function withTrimmer<T>(
+  file: File,
+  signal: AbortSignal | undefined,
+  run: (trim: Trim<FileResult>) => Promise<T>,
+): Promise<T> {
+  return withTrimmerLib(file, signal, (trim) =>
+    run(async (options, onProgress) => {
+      const result = await trim(options, onProgress);
+      // Formats the library doesn't know keep their original MIME type.
+      const isUnknown = result.mime === 'application/octet-stream';
+      return toFileResult({
+        ...result,
+        mime: (isUnknown && file.type) || result.mime,
+      });
+    }),
   );
 }
 
-export async function findSilences(
-  file: File,
-  options: { threshold: number; duration: number },
-  job?: JobOptions,
-): Promise<number[]> {
-  return findSilencesLib(await readBytes(file), file.name, options, job);
-}
-
-export async function trimAudio(
+export const trimAudio = (
   file: File,
   options: TrimOptions,
-  job?: JobOptions,
-): Promise<FileResult> {
-  const result = await trimAudioLib(
-    await readBytes(file),
-    file.name,
-    options,
-    job,
-  );
-  // Formats the library doesn't know keep their original MIME type.
-  const isUnknown = result.mime === 'application/octet-stream';
-  return toFileResult({
-    ...result,
-    mime: (isUnknown && file.type) || result.mime,
-  });
-}
+  { onProgress, signal }: JobOptions = {},
+): Promise<FileResult> =>
+  withTrimmer(file, signal, (trim) => trim(options, onProgress));
 
 export async function mergeAudio(
   files: File[],
   options: MergeOptions,
   job?: JobOptions,
 ): Promise<FileResult> {
-  const inputs = [];
-  for (const file of files) {
-    job?.signal?.throwIfAborted();
-    inputs.push({ data: await readBytes(file), filename: file.name });
-  }
-  return toFileResult(await mergeAudioLib(inputs, options, job));
+  return toFileResult(await mergeAudioLib(files, options, job));
 }
 
 // --- Batch processing ---
@@ -234,13 +189,14 @@ async function createZip(
   files: FileResult[],
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const entries: Record<string, Uint8Array> = {};
-  for (const { filename, blob } of files) {
-    entries[filename] = await readBytes(blob);
-    signal?.throwIfAborted();
+  function* getEntries() {
+    for (const { filename, blob } of files) {
+      signal?.throwIfAborted();
+      yield { name: filename, input: blob };
+    }
   }
-  // Audio and images are already compressed; skip deflate to keep zipping fast.
-  return toBlob(zipSync(entries, { level: 0 }), 'application/zip');
+  // Stores the files as they are, since audio and images are already compressed.
+  return downloadZip(getEntries()).blob();
 }
 
 /**
