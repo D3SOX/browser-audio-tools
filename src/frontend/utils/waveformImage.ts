@@ -58,9 +58,11 @@ export function getWaveformPath(
 
   const getPeaks = (samples: Float32Array) =>
     Array.from({ length: count }, (_, i) => {
-      const end = Math.floor((i + 1) * samplesPerBar);
+      const start = Math.floor(i * samplesPerBar);
+      // Short files can have fewer samples than bars.
+      const end = Math.max(start + 1, Math.floor((i + 1) * samplesPerBar));
       let peak = 0;
-      for (let j = Math.floor(i * samplesPerBar); j < end; j++) {
+      for (let j = start; j < end; j++) {
         peak = Math.max(peak, Math.abs(samples[j] ?? 0));
       }
       return peak;

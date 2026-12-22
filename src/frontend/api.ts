@@ -246,10 +246,10 @@ async function createZip(
  * Process files one by one and bundle several results into a ZIP. Files that
  * fail are skipped and reported, unless nothing is left.
  */
-export async function processFiles(
-  files: File[],
+export async function processFiles<T extends { name: string }>(
+  files: T[],
   zipFilename: string,
-  process: (file: File, job: JobOptions, index: number) => Promise<FileResult>,
+  process: (file: T, job: JobOptions, index: number) => Promise<FileResult>,
   { onProgress, signal }: BatchJobOptions = {},
 ): Promise<BatchResult> {
   const results: FileResult[] = [];

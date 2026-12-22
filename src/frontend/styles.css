@@ -1786,6 +1786,11 @@ input[type="text"]:disabled,
   user-select: none;
 }
 
+.checkbox-label:has(input:disabled):not(.donor-field-item) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .checkbox-label input[type="checkbox"] {
   position: absolute;
   opacity: 0;

@@ -17,6 +17,8 @@ export function OutputFilenameSection({
 }: OutputFilenameSectionProps) {
   const inputId = useId();
   const suffix = `.${extension}`;
+  const canUseTags = batch || filename.hasTagName;
+  const usesTags = canUseTags && filename.fromTags;
 
   return (
     <Section title={batch ? 'Output filenames' : 'Output filename'}>
@@ -38,7 +40,7 @@ export function OutputFilenameSection({
                       : value,
                   );
                 }}
-                disabled={filename.fromTags}
+                disabled={usesTags}
                 placeholder="output"
               />
               <span className="input-suffix">{suffix}</span>
@@ -47,12 +49,14 @@ export function OutputFilenameSection({
         </div>
       )}
       <Checkbox
-        checked={filename.fromTags}
+        checked={usesTags}
+        disabled={!canUseTags}
         onChange={(e) => filename.setFromTags(e.target.checked)}
         className={batch ? '' : 'output-filename-checkbox'}
       >
         <span>
           Use <strong>Artist - Title</strong> format
+          {!canUseTags && ' (fill in both tags first)'}
         </span>
       </Checkbox>
       {batch && (

@@ -116,11 +116,14 @@ export function TrimTool({ onReset }: ToolProps) {
     getGain: (time) => {
       if (!isPreviewRef.current) return 1;
       const getLevel = (elapsed: number, fade: number) =>
-        fade > 0 ? Math.max(0, elapsed / Math.min(fade, selectionDuration)) : 1;
-      return Math.min(
-        1,
-        getLevel(time - startTime, fadeIn),
-        getLevel(endTime - time, fadeOut),
+        fade > 0
+          ? Math.max(
+              0,
+              Math.min(1, elapsed / Math.min(fade, selectionDuration)),
+            )
+          : 1;
+      return (
+        getLevel(time - startTime, fadeIn) * getLevel(endTime - time, fadeOut)
       );
     },
     shortcuts: {

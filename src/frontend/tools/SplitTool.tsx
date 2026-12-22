@@ -86,9 +86,11 @@ export function SplitTool({ onReset }: ToolProps) {
     }
   };
 
-  const removeCut = (time: number) => {
+  /** Join a part with the previous one. */
+  const removePart = ({ start, end }: Part) => {
     for (const region of regionsRef.current?.getRegions() ?? []) {
-      if (region.start === time) region.remove();
+      // Includes markers that are too close to the cut to count themselves.
+      if (region.start >= start && region.start < end) region.remove();
     }
   };
 
@@ -151,10 +153,9 @@ export function SplitTool({ onReset }: ToolProps) {
     const digits = Math.max(2, String(parts.length).length);
     job.run(async (batchJob) => {
       const result = await processFiles(
-        parts.map(() => file),
+        parts.map((part, i) => ({ ...part, name: `Part ${i + 1}` })),
         `${base}_split.zip`,
-        async (_, partJob, i) => {
-          const { start, end } = parts[i] as Part;
+        async ({ start, end }, partJob, i) => {
           const { blob, filename } = await trimAudio(
             file,
             { ...settings, ...NO_EDITS, startTime: start, endTime: end },
@@ -168,7 +169,10 @@ export function SplitTool({ onReset }: ToolProps) {
       );
       return {
         result,
-        status: `Split into ${result.files.length} files. Ready to download ZIP.`,
+        status:
+          result.failures.length > 0
+            ? `Saved only ${result.files.length} of ${parts.length} parts. Ready to download ZIP.`
+            : `Split into ${parts.length} files. Ready to download ZIP.`,
       };
     });
   };
@@ -269,7 +273,7 @@ export function SplitTool({ onReset }: ToolProps) {
                       aria-label={`Join part ${i + 1} with the previous one`}
                       title="Join with the previous part"
                       disabled={i === 0}
-                      onClick={() => removeCut(start)}
+                      onClick={() => removePart({ start, end })}
                     >
                       <ActionIcon path="M18 6L6 18M6 6l12 12" />
                     </button>
