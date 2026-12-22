@@ -33,7 +33,7 @@ export function OutputFilenameSection({
                   const { value } = e.target;
                   // The extension is shown as a fixed suffix.
                   filename.setCustomName(
-                    value.toLowerCase().endsWith(suffix)
+                    value.toLowerCase().endsWith(suffix.toLowerCase())
                       ? value.slice(0, -suffix.length)
                       : value,
                   );

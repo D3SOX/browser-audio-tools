@@ -1205,10 +1205,26 @@ function getTrimFilters(options: TrimOptions, duration: number): string[] {
   return filters;
 }
 
+/** The output format, or undefined for original formats that can only be copied. */
+export function getTrimFormat(
+  options: TrimOptions,
+  inputFilename: string,
+): OutputFormat | undefined {
+  return options.format === 'source'
+    ? INPUT_EXT_TO_OUTPUT_FORMAT[getExtension(inputFilename)]
+    : options.format;
+}
+
 /** Whether trimming keeps the original audio data instead of encoding it. */
-export function isTrimPassthrough(options: TrimOptions): boolean {
+export function isTrimPassthrough(
+  options: TrimOptions,
+  inputFilename: string,
+): boolean {
   return (
     options.format === 'source' &&
+    // A copied FLAC stream would still claim the original length in its header.
+    // Encoding it again is lossless.
+    getTrimFormat(options, inputFilename) !== 'flac' &&
     !options.removeSilence &&
     options.fadeIn <= 0 &&
     options.fadeOut <= 0
@@ -1227,13 +1243,8 @@ export function trimAudio(
   }
 
   const inputExt = getExtension(inputFilename);
-  const format =
-    options.format === 'source'
-      ? INPUT_EXT_TO_OUTPUT_FORMAT[inputExt]
-      : options.format;
-  // A copied FLAC stream would still claim the original length in its header.
-  // Encoding it again is lossless.
-  const isPassthrough = isTrimPassthrough(options) && format !== 'flac';
+  const format = getTrimFormat(options, inputFilename);
+  const isPassthrough = isTrimPassthrough(options, inputFilename);
   // Stream copy works for any container; re-encoding needs a known format.
   if (!isPassthrough && !format) {
     return Promise.reject(

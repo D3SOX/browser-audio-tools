@@ -9,6 +9,7 @@ type MetadataImportPanelProps = {
   title: string;
   fields: MetadataField[];
   source: TagSource;
+  disabled?: boolean;
   onImport: (tags: Partial<ID3Metadata>, cover: Blob | null) => void;
 };
 
@@ -16,6 +17,7 @@ export function MetadataImportPanel({
   title,
   fields,
   source,
+  disabled = false,
   onImport,
 }: MetadataImportPanelProps) {
   const { file, content, loading } = source;
@@ -56,7 +58,11 @@ export function MetadataImportPanel({
 
   if (available.length === 0) {
     return (
-      <p className="hint hint-warning">No metadata found in {file.name}.</p>
+      <p className="hint hint-warning">
+        {content
+          ? `No metadata found in ${file.name}.`
+          : `Could not read the tags of ${file.name}.`}
+      </p>
     );
   }
 
@@ -95,7 +101,7 @@ export function MetadataImportPanel({
         type="button"
         className="btn btn-secondary btn-small"
         onClick={handleImport}
-        disabled={selected.length === 0}
+        disabled={disabled || selected.length === 0}
       >
         Import selected fields
       </button>

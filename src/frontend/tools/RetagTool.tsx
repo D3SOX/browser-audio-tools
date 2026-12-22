@@ -24,7 +24,24 @@ import {
 } from '../types';
 import { splitFilename } from '../utils/splitFilename';
 
-type Track = FileTags & { file: File };
+type Track = FileTags & {
+  file: File;
+  /** The tags in the file, to only save what was changed. */
+  originalTags: ID3Metadata;
+};
+
+const createTrack = (file: File, content: FileTags | null): Track => {
+  const { tags, cover } = content ?? { tags: EMPTY_TAGS, cover: null };
+  return { file, tags, cover, originalTags: tags };
+};
+
+// Leaves fields alone that weren't edited, also when reading the tags failed.
+const getChangedTags = ({ tags, originalTags }: Track): Partial<ID3Metadata> =>
+  Object.fromEntries(
+    TAG_FIELDS.filter((field) => tags[field] !== originalTags[field]).map(
+      (field) => [field, tags[field]],
+    ),
+  );
 
 // Every track has its own title and number.
 const ALBUM_FIELDS: TagField[] = ['artist', 'album', 'year', 'genre'];
@@ -52,15 +69,16 @@ export function RetagTool({ onReset }: ToolProps) {
     job.clear();
     setNewCover(null);
     filename.setCustomName(null);
-    setTracks(files.map((file) => ({ file, tags: EMPTY_TAGS, cover: null })));
+    setTracks(files.map((file) => createTrack(file, null)));
     const results = await reader.read(files);
     if (!results) return;
-    setTracks(
-      files.map((file, i) => ({
-        file,
-        ...(results[i] ?? { tags: EMPTY_TAGS, cover: null }),
-      })),
-    );
+    setTracks(files.map((file, i) => createTrack(file, results[i] ?? null)));
+    const unread = files.filter((_, i) => !results[i]);
+    if (unread.length > 0) {
+      job.showError(
+        `Could not read the tags of ${unread.map(({ name }) => name).join(', ')}. Fields you leave empty keep their value.`,
+      );
+    }
   };
 
   const updateAllTags = (update: Partial<ID3Metadata>) =>
@@ -103,7 +121,7 @@ export function RetagTool({ onReset }: ToolProps) {
           const track = tracks[i] ?? firstTrack;
           const { blob } = await retagAudio(
             file,
-            track.tags,
+            getChangedTags(track),
             newCover,
             fileJob,
           );
@@ -153,6 +171,7 @@ export function RetagTool({ onReset }: ToolProps) {
           title="From tag source"
           fields={[...fields, 'cover']}
           source={donor}
+          disabled={reader.loading}
           onImport={(tags, cover) => {
             updateAllTags(tags);
             if (cover) setNewCover(cover);

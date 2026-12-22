@@ -10,6 +10,7 @@ import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
 import {
   FORMAT_CONFIG,
+  getTrimFormat,
   isTrimPassthrough,
   type TrimOptions,
   trimAudio,
@@ -241,9 +242,10 @@ export function TrimTool({ onReset }: ToolProps) {
 
   const selectionDuration = options.endTime - options.startTime;
 
-  const isPassthrough = isTrimPassthrough(options);
-  const isLossless =
-    options.format !== 'source' && FORMAT_CONFIG[options.format].lossless;
+  const inputFilename = file?.name ?? '';
+  const isPassthrough = isTrimPassthrough(options, inputFilename);
+  const format = getTrimFormat(options, inputFilename);
+  const isLossless = format !== undefined && FORMAT_CONFIG[format].lossless;
 
   const submit = () => {
     if (!file) {

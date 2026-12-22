@@ -32,6 +32,7 @@ export type {
 } from '../lib/audioProcessor';
 export {
   FORMAT_CONFIG,
+  getTrimFormat,
   isTrimPassthrough,
   TAGGABLE_FORMATS,
 } from '../lib/audioProcessor';
@@ -120,7 +121,7 @@ export async function convertAudio(
 
 export async function retagAudio(
   file: File,
-  tags: ID3Metadata,
+  tags: Partial<ID3Metadata>,
   cover: Blob | null,
   job?: JobOptions,
 ): Promise<FileResult> {
@@ -161,6 +162,7 @@ export async function mergeAudio(
 ): Promise<FileResult> {
   const inputs = [];
   for (const file of files) {
+    job?.signal?.throwIfAborted();
     inputs.push({ data: await readBytes(file), filename: file.name });
   }
   return toFileResult(await mergeAudioLib(inputs, options, job));
@@ -198,10 +200,14 @@ function getUniqueFilename(name: string, usedNames: Set<string>): string {
   return uniqueName;
 }
 
-async function createZip(files: FileResult[]): Promise<Blob> {
+async function createZip(
+  files: FileResult[],
+  signal?: AbortSignal,
+): Promise<Blob> {
   const entries: Record<string, Uint8Array> = {};
   for (const { filename, blob } of files) {
     entries[filename] = await readBytes(blob);
+    signal?.throwIfAborted();
   }
   // Audio and images are already compressed; skip deflate to keep zipping fast.
   return toBlob(zipSync(entries, { level: 0 }), 'application/zip');
@@ -263,7 +269,7 @@ export async function processFiles(
     download:
       totalFiles === 1
         ? first
-        : { blob: await createZip(results), filename: zipFilename },
+        : { blob: await createZip(results, signal), filename: zipFilename },
     files: results,
     failures,
   };

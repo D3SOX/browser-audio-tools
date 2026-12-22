@@ -7,15 +7,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  update:
+  # Runs code from dependencies, so it has no write access.
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.core.outputs.version }}
+      patch: ${{ steps.checks.outputs.patch }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -31,6 +36,7 @@ jobs:
       # Pull requests created with the workflow token don't trigger the Lint
       # workflow, so run its checks here.
       - name: Update the wrapper and run checks
+        id: checks
         if: steps.core.outputs.version != ''
         run: |
           bun add @ffmpeg/ffmpeg@latest
@@ -39,16 +45,33 @@ jobs:
           bun lint
           bun run check
           bun test
+          patch=$(git diff -- src/lib/audioProcessor.ts package.json bun.lock | base64 -w 0)
+          echo "patch=$patch" >> "$GITHUB_OUTPUT"
+
+  create-pull-request:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Apply the update
+        env:
+          PATCH: ${{ needs.prepare.outputs.patch }}
+        run: base64 -d <<< "$PATCH" | git apply
 
       - name: Create pull request
-        if: steps.core.outputs.version != ''
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           branch: update-ffmpeg-core
           delete-branch: true
           sign-commits: true
-          commit-message: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
-          title: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
+          commit-message: "feat(deps): update ffmpeg.wasm to ${{ needs.prepare.outputs.version }}"
+          title: "feat(deps): update ffmpeg.wasm to ${{ needs.prepare.outputs.version }}"
           body: |
             Updates the pinned FFmpeg core with new integrity hashes, and `@ffmpeg/ffmpeg` to its latest version.
 
