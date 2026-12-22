@@ -19,21 +19,17 @@ export interface ProcessResult {
 }
 
 // Core files are pinned by version and verified with Subresource Integrity.
-// The single-threaded core has no separate worker file.
-const CORE_VERSION = '0.12.10';
+const CORE_VERSION = '0.13.0';
 const CORES = {
   multi: {
     baseURL: `https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@${CORE_VERSION}/dist/esm`,
-    js: 'sha384-CqK+fB7O3Dl0SbCkpBiLNrSGeKVUCxa/mwPUPzOGLIQwVNBZEO3OOBhsTz6WqRw3',
-    wasm: 'sha384-IXnr5PE2UFcQ5DvI5LyubPqmMF46EkyIMlbdn4CNQR1iQ8/2irEkyhDFnVDxv4f/',
-    worker:
-      'sha384-mH8cZ9JWsDxI1nYKmKMTA3qGV40dhtv4c6nOLSi5O2rr+0bx3pzHPIkIi6++JFye',
+    js: 'sha384-3f9oBHRQ320FkkmfjdEJdNpVSp1441GkcTrw/wB89sl23S/3CazhBiRY1gyEfcHZ',
+    wasm: 'sha384-RGc5oHE4sWnWMPfs3E+rEPwxImRzWLcvwGQ3AAX9FR/P7BXqlSk9KmpZ/Jv+Gwjp',
   },
   single: {
     baseURL: `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
-    js: 'sha384-9KlAmgHu5wDqdgQvFhQGZOtKdCwGcMppDhM/kBkUpZ5LS7KGuAHbE+NgtJQEf84i',
-    wasm: 'sha384-U1VDhkPYrM3wTCT4/vjSpSsKqG/UjljYrYCI4hBSJ02svbCkxuCi6U6u/peg5vpW',
-    worker: null,
+    js: 'sha384-ZaPXji+KravuFtbkQPsIWfGj1DlL+LqUSabJ1c4ErIlo54RfeGJFq+ERBMzki3W4',
+    wasm: 'sha384-cj5YYytQGVP1I5dy9rEeZDgb/A8/DtqCwdxNsWXVtWLXUdGvd+VjJs/AiPHTcpTd',
   },
 } as const;
 
@@ -112,7 +108,7 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
           reason,
         });
         ffmpeg = new FFmpeg();
-        const [coreURL, wasmURL, workerURL] = await Promise.all([
+        const [coreURL, wasmURL] = await Promise.all([
           fetchBlobURL(
             `${core.baseURL}/ffmpeg-core.js`,
             'text/javascript',
@@ -123,15 +119,8 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
             'application/wasm',
             core.wasm,
           ),
-          core.worker
-            ? fetchBlobURL(
-                `${core.baseURL}/ffmpeg-core.worker.js`,
-                'text/javascript',
-                core.worker,
-              )
-            : undefined,
         ]);
-        await ffmpeg.load({ coreURL, wasmURL, workerURL });
+        await ffmpeg.load({ coreURL, wasmURL });
       } catch (error) {
         ffmpeg = null;
         loadPromise = null;
@@ -152,14 +141,7 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
  * and could delete each other's files. Jobs run one after another instead.
  */
 function withFFmpeg<T>(job: (ff: FFmpeg) => Promise<T>): Promise<T> {
-  const run = jobQueue.then(async () => {
-    try {
-      return await job(await ensureFFmpegLoaded());
-    } catch (error) {
-      // The ffmpeg.wasm worker rejects with plain strings.
-      throw error instanceof Error ? error : new Error(String(error));
-    }
-  });
+  const run = jobQueue.then(async () => job(await ensureFFmpegLoaded()));
   jobQueue = run.catch(() => {});
   return run;
 }

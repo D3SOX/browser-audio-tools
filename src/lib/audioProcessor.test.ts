@@ -131,13 +131,12 @@ describe('FFmpeg jobs', () => {
     expect(ffmpeg().files.size).toBe(0);
   });
 
-  test('loads the single-threaded core without a worker file', async () => {
+  test('loads the single-threaded core', async () => {
     await lib.readMetadata(bytes(1), 'song.mp3').catch(() => {});
     expect(fetchedUrls).toHaveLength(2);
     expect(fetchedUrls.every((url) => url.includes('/@ffmpeg/core@'))).toBe(
       true,
     );
-    expect(fetchedUrls.some((url) => url.endsWith('.worker.js'))).toBe(false);
   });
 
   test('rejects when FFmpeg exits with an error', async () => {
