@@ -1,6 +1,7 @@
 import { useId } from 'react';
-import type { NoiseType, ProcessOptions } from '../api';
-import { BITRATE_OPTIONS } from '../types';
+import type { ProcessOptions } from '../api';
+import { BITRATE_SELECT_OPTIONS } from '../types';
+import { Select } from './Select';
 import { Switch } from './Switch';
 
 type NoiseOptionsProps = {
@@ -15,8 +16,6 @@ export function NoiseOptions({ options, onChange }: NoiseOptionsProps) {
   const idBase = useId();
   const durationId = `${idBase}-durationSeconds`;
   const volumeId = `${idBase}-noiseVolume`;
-  const typeId = `${idBase}-noiseType`;
-  const bitrateId = `${idBase}-bitrate`;
 
   return (
     <section className="section">
@@ -51,31 +50,25 @@ export function NoiseOptions({ options, onChange }: NoiseOptionsProps) {
             }
           />
         </div>
-        <div className="input-group">
-          <label htmlFor={typeId}>Noise type</label>
-          <select
-            id={typeId}
-            value={options.noiseType}
-            onChange={(e) => onChange('noiseType', e.target.value as NoiseType)}
-          >
-            <option value="pink">Pink (filtered)</option>
-            <option value="white">White</option>
-          </select>
-        </div>
-        <div className="input-group">
-          <label htmlFor={bitrateId}>Output bitrate</label>
-          <select
-            id={bitrateId}
-            value={options.bitrate}
-            onChange={(e) => onChange('bitrate', e.target.value)}
-          >
-            {BITRATE_OPTIONS.map((bitrate) => (
-              <option key={bitrate} value={bitrate}>
-                {bitrate.replace('k', '')} kbps
-              </option>
-            ))}
-          </select>
-        </div>
+        <Select
+          label="Noise type"
+          value={options.noiseType}
+          groups={[
+            {
+              options: [
+                { value: 'pink', label: 'Pink (filtered)' },
+                { value: 'white', label: 'White' },
+              ],
+            },
+          ]}
+          onChange={(value) => onChange('noiseType', value)}
+        />
+        <Select
+          label="Output bitrate"
+          value={options.bitrate}
+          groups={[{ options: BITRATE_SELECT_OPTIONS }]}
+          onChange={(value) => onChange('bitrate', value)}
+        />
         <div className="switch-grid-cell">
           <Switch
             checked={!(options.prependNoise ?? false)}

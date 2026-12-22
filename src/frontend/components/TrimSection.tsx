@@ -2,11 +2,12 @@ import type { ChangeEvent, DragEvent, KeyboardEvent } from 'react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
-import type { OutputFormat, TrimOptions, TrimOutputFormat } from '../api';
+import type { OutputFormat, TrimOptions } from '../api';
 import { formatSupportsCoverArt } from '../api';
-import { BITRATE_OPTIONS } from '../types';
+import { BITRATE_SELECT_OPTIONS, FORMAT_SELECT_GROUPS } from '../types';
 import { formatSize } from '../utils/formatSize';
 import { Checkbox } from './Checkbox';
+import { Select } from './Select';
 
 type TrimSectionProps = {
   file: File | null;
@@ -71,10 +72,6 @@ export function TrimSection({
   const fileInputId = useId();
   const trimStartId = useId();
   const trimEndId = useId();
-  const outputFormatId = useId();
-  const bitrateId = useId();
-  const silenceThresholdId = useId();
-  const silenceDurationId = useId();
   const volumeId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const waveformRef = useRef<HTMLDivElement>(null);
@@ -486,30 +483,20 @@ export function TrimSection({
           </h2>
 
           <div className="options-grid">
-            <div className="input-group">
-              <label htmlFor={outputFormatId}>Output format</label>
-              <select
-                id={outputFormatId}
-                value={options.format}
-                onChange={(e) =>
-                  updateOption('format', e.target.value as TrimOutputFormat)
-                }
-              >
-                <optgroup label="Original">
-                  <option value="source">Keep original (no re-encode)</option>
-                </optgroup>
-                <optgroup label="Lossy">
-                  <option value="mp3">MP3</option>
-                  <option value="ogg">OGG Vorbis</option>
-                  <option value="aac">AAC (M4A)</option>
-                </optgroup>
-                <optgroup label="Lossless">
-                  <option value="wav">WAV</option>
-                  <option value="flac">FLAC</option>
-                  <option value="aiff">AIFF</option>
-                </optgroup>
-              </select>
-            </div>
+            <Select
+              label="Output format"
+              value={options.format}
+              groups={[
+                {
+                  label: 'Original',
+                  options: [
+                    { value: 'source', label: 'Keep original (no re-encode)' },
+                  ],
+                },
+                ...FORMAT_SELECT_GROUPS,
+              ]}
+              onChange={(value) => updateOption('format', value)}
+            />
 
             {(() => {
               // Keeping the original format copies the audio unless silence
@@ -517,44 +504,31 @@ export function TrimSection({
               const isPassthrough =
                 options.format === 'source' && !options.removeSilence;
               const disableBitrate = isLosslessFormat || isPassthrough;
+              const disabledReason = isPassthrough
+                ? 'Bitrate is preserved when keeping the original format.'
+                : 'Bitrate is not applicable for lossless formats.';
               return (
-                <div
-                  className={`input-group ${disableBitrate ? 'input-group-disabled' : ''}`}
-                >
-                  <label htmlFor={bitrateId} className="label-with-tooltip">
-                    <span>Bitrate</span>
-                    {disableBitrate && (
-                      <span
-                        className="tooltip-icon tooltip-icon-active"
-                        data-tooltip={
-                          isPassthrough
-                            ? 'Bitrate is preserved when keeping the original format.'
-                            : 'Bitrate is not applicable for lossless formats.'
-                        }
-                        aria-label={
-                          isPassthrough
-                            ? 'Bitrate is preserved when keeping the original format.'
-                            : 'Bitrate is not applicable for lossless formats.'
-                        }
-                        role="tooltip"
-                      >
-                        i
-                      </span>
-                    )}
-                  </label>
-                  <select
-                    id={bitrateId}
-                    value={options.bitrate}
-                    onChange={(e) => updateOption('bitrate', e.target.value)}
-                    disabled={disableBitrate}
-                  >
-                    {BITRATE_OPTIONS.map((bitrate) => (
-                      <option key={bitrate} value={bitrate}>
-                        {bitrate.replace('k', '')} kbps
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  label={
+                    <>
+                      <span>Bitrate</span>
+                      {disableBitrate && (
+                        <span
+                          className="tooltip-icon tooltip-icon-active"
+                          data-tooltip={disabledReason}
+                          aria-label={disabledReason}
+                          role="tooltip"
+                        >
+                          i
+                        </span>
+                      )}
+                    </>
+                  }
+                  value={options.bitrate}
+                  groups={[{ options: BITRATE_SELECT_OPTIONS }]}
+                  onChange={(value) => updateOption('bitrate', value)}
+                  disabled={disableBitrate}
+                />
               );
             })()}
           </div>
@@ -576,39 +550,34 @@ export function TrimSection({
 
             {options.removeSilence && (
               <div className="options-grid silence-options">
-                <div className="input-group">
-                  <label htmlFor={silenceThresholdId}>Silence threshold</label>
-                  <select
-                    id={silenceThresholdId}
-                    value={options.silenceThreshold}
-                    onChange={(e) =>
-                      updateOption('silenceThreshold', Number(e.target.value))
-                    }
-                  >
-                    <option value={-60}>-60 dB (very quiet)</option>
-                    <option value={-50}>-50 dB (quiet)</option>
-                    <option value={-40}>-40 dB (moderate)</option>
-                    <option value={-30}>-30 dB (aggressive)</option>
-                  </select>
-                </div>
-                <div className="input-group">
-                  <label htmlFor={silenceDurationId}>
-                    Min silence duration
-                  </label>
-                  <select
-                    id={silenceDurationId}
-                    value={options.silenceDuration}
-                    onChange={(e) =>
-                      updateOption('silenceDuration', Number(e.target.value))
-                    }
-                  >
-                    <option value={0.1}>0.1s</option>
-                    <option value={0.25}>0.25s</option>
-                    <option value={0.5}>0.5s</option>
-                    <option value={1}>1s</option>
-                    <option value={2}>2s</option>
-                  </select>
-                </div>
+                <Select
+                  label="Silence threshold"
+                  value={options.silenceThreshold}
+                  groups={[
+                    {
+                      options: [
+                        { value: -60, label: '-60 dB (very quiet)' },
+                        { value: -50, label: '-50 dB (quiet)' },
+                        { value: -40, label: '-40 dB (moderate)' },
+                        { value: -30, label: '-30 dB (aggressive)' },
+                      ],
+                    },
+                  ]}
+                  onChange={(value) => updateOption('silenceThreshold', value)}
+                />
+                <Select
+                  label="Min silence duration"
+                  value={options.silenceDuration}
+                  groups={[
+                    {
+                      options: [0.1, 0.25, 0.5, 1, 2].map((seconds) => ({
+                        value: seconds,
+                        label: `${seconds}s`,
+                      })),
+                    },
+                  ]}
+                  onChange={(value) => updateOption('silenceDuration', value)}
+                />
               </div>
             )}
             <p className="hint">

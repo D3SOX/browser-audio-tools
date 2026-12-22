@@ -35,6 +35,8 @@
 
 /* ===== CSS Variables & Theming ===== */
 :root {
+  color-scheme: dark;
+
   /* Warm analog-inspired palette */
   --bg-deep: #0a0a0b;
   --bg-surface: #121214;
@@ -90,6 +92,8 @@
 
 /* Light theme variant - cream paper with copper accents */
 [data-theme="light"] {
+  color-scheme: light;
+
   --bg-deep: #f8f6f1;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
@@ -689,6 +693,11 @@ body::before {
   align-items: end;
 }
 
+/* Wide enough that select values fit on one line */
+.options-grid:has(.select) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18.5rem), 1fr));
+}
+
 .input-group {
   display: flex;
   flex-direction: column;
@@ -732,7 +741,7 @@ body::before {
 
 input[type="number"],
 input[type="text"],
-select {
+.select-trigger {
   width: 100%;
   padding: 0.75rem 0.9rem;
   font-family: var(--font-mono);
@@ -748,26 +757,113 @@ select {
 
 input[type="number"]:focus,
 input[type="text"]:focus,
-select:focus {
+.select-trigger:focus-visible,
+.select:has(:popover-open) .select-trigger {
   border-color: var(--input-focus);
   box-shadow: 0 0 0 3px var(--input-focus-ring);
 }
 
-select {
+/* ===== Select ===== */
+.select {
+  anchor-scope: --select;
+}
+
+.select-trigger {
+  anchor-name: --select;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  line-height: normal;
+  text-align: start;
+  text-wrap: balance;
   cursor: pointer;
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23e67e22' stroke-width='2'%3E%3Cpolyline points='6,9 12,15 18,9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.75rem center;
-  padding-right: 2.5rem;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  white-space: nowrap;
+}
+
+.select-trigger:hover:not(:disabled) {
+  border-color: var(--border-accent);
+}
+
+.select-trigger svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--accent-primary);
+  stroke-width: 2;
+  transition: rotate var(--transition-fast);
+}
+
+.select-trigger:disabled svg {
+  visibility: hidden;
+}
+
+.select:has(:popover-open) .select-trigger svg {
+  rotate: 180deg;
+}
+
+.select-list {
+  max-height: 22rem;
+  padding: 0.35rem;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-medium);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  outline: none;
+  scrollbar-width: thin;
+}
+
+/* Without anchor positioning, the list opens centered in the viewport. */
+@supports (position-area: bottom) and (anchor-scope: --select) {
+  .select-list {
+    position-anchor: --select;
+    position-area: bottom;
+    position-try-fallbacks: flip-block;
+    inset: auto;
+    width: anchor-size(width);
+    margin: 6px 0;
+  }
+}
+
+.select-group-label {
+  padding: 0.6rem 0.65rem 0.3rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-option.active {
+  background: var(--accent-subtle);
+}
+
+.select-option[aria-selected="true"] {
+  font-weight: 600;
+  color: var(--text-accent);
+}
+
+.select-option[aria-selected="true"]::after {
+  content: "✓" / "";
 }
 
 input[type="number"]:disabled,
 input[type="text"]:disabled,
-select:disabled {
+.select-trigger:disabled {
   background: var(--bg-panel);
   border-color: var(--border-subtle);
   color: var(--text-muted);
@@ -810,14 +906,6 @@ select:disabled {
 .input-with-suffix input:disabled + .input-suffix {
   background: var(--bg-elevated);
   border-color: var(--border-subtle);
-  color: var(--text-muted);
-}
-
-select:disabled {
-  background-image: none;
-}
-
-.input-group-disabled label {
   color: var(--text-muted);
 }
 

@@ -1,14 +1,10 @@
 import type { ChangeEvent, DragEvent, KeyboardEvent } from 'react';
 import { useId, useRef } from 'react';
-import type {
-  Channels,
-  GenericConvertOptions,
-  OutputFormat,
-  SampleRate,
-} from '../api';
+import type { GenericConvertOptions, SampleRate } from '../api';
 import { formatSupportsCoverArt } from '../api';
-import { BITRATE_OPTIONS } from '../types';
+import { BITRATE_SELECT_OPTIONS, FORMAT_SELECT_GROUPS } from '../types';
 import { formatSize } from '../utils/formatSize';
+import { Select } from './Select';
 
 type ConvertSectionProps = {
   files: File[];
@@ -39,10 +35,6 @@ export function ConvertSection({
   onOptionChange,
 }: ConvertSectionProps) {
   const inputId = useId();
-  const outputFormatId = useId();
-  const bitrateId = useId();
-  const sampleRateId = useId();
-  const channelsId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files ?? []);
@@ -159,100 +151,69 @@ export function ConvertSection({
           Conversion options
         </h2>
         <div className="options-grid">
-          <div className="input-group">
-            <label htmlFor={outputFormatId}>Output format</label>
-            <select
-              id={outputFormatId}
-              value={options.format}
-              onChange={(e) =>
-                onOptionChange('format', e.target.value as OutputFormat)
-              }
-            >
-              <optgroup label="Lossy">
-                <option value="mp3">MP3</option>
-                <option value="ogg">OGG Vorbis</option>
-                <option value="aac">AAC (M4A)</option>
-              </optgroup>
-              <optgroup label="Lossless">
-                <option value="wav">WAV</option>
-                <option value="flac">FLAC</option>
-                <option value="aiff">AIFF</option>
-              </optgroup>
-            </select>
-          </div>
-          <div
-            className={`input-group ${isLosslessFormat ? 'input-group-disabled' : ''}`}
-          >
-            <label htmlFor={bitrateId} className="label-with-tooltip">
-              <span>Bitrate</span>
-              <span
-                className={`tooltip-icon ${isLosslessFormat ? 'tooltip-icon-active' : ''}`}
-                data-tooltip="Bitrate is not applicable for lossless formats."
-                aria-label="Bitrate is not applicable for lossless formats."
-                role="tooltip"
-                aria-hidden={!isLosslessFormat}
-              >
-                i
-              </span>
-            </label>
-            <select
-              id={bitrateId}
-              value={options.bitrate ?? ''}
-              onChange={(e) =>
-                onOptionChange(
-                  'bitrate',
-                  e.target.value === '' ? null : e.target.value,
-                )
-              }
-              disabled={isLosslessFormat}
-            >
-              <option value="">Encoder default</option>
-              {BITRATE_OPTIONS.map((bitrate) => (
-                <option key={bitrate} value={bitrate}>
-                  {bitrate.replace('k', '')} kbps
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="input-group">
-            <label htmlFor={sampleRateId}>Sample rate</label>
-            <select
-              id={sampleRateId}
-              value={options.sampleRate ?? ''}
-              onChange={(e) =>
-                onOptionChange(
-                  'sampleRate',
-                  e.target.value === ''
-                    ? null
-                    : (Number(e.target.value) as SampleRate),
-                )
-              }
-            >
-              <option value="">Preserve original</option>
-              {sampleRateOptions.map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate / 1000} kHz
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="input-group">
-            <label htmlFor={channelsId}>Channels</label>
-            <select
-              id={channelsId}
-              value={options.channels}
-              onChange={(e) => {
-                const value = e.target.value;
-                const next: Channels =
-                  value === 'auto' ? 'auto' : (Number(value) as Channels);
-                onOptionChange('channels', next);
-              }}
-            >
-              <option value="auto">Auto (match source)</option>
-              <option value={2}>Stereo</option>
-              <option value={1}>Mono</option>
-            </select>
-          </div>
+          <Select
+            label="Output format"
+            value={options.format}
+            groups={FORMAT_SELECT_GROUPS}
+            onChange={(value) => onOptionChange('format', value)}
+          />
+          <Select
+            label={
+              <>
+                <span>Bitrate</span>
+                <span
+                  className={`tooltip-icon ${isLosslessFormat ? 'tooltip-icon-active' : ''}`}
+                  data-tooltip="Bitrate is not applicable for lossless formats."
+                  aria-label="Bitrate is not applicable for lossless formats."
+                  role="tooltip"
+                  aria-hidden={!isLosslessFormat}
+                >
+                  i
+                </span>
+              </>
+            }
+            value={options.bitrate}
+            groups={[
+              {
+                options: [
+                  { value: null, label: 'Encoder default' },
+                  ...BITRATE_SELECT_OPTIONS,
+                ],
+              },
+            ]}
+            onChange={(value) => onOptionChange('bitrate', value)}
+            disabled={isLosslessFormat}
+          />
+          <Select
+            label="Sample rate"
+            value={options.sampleRate}
+            groups={[
+              {
+                options: [
+                  { value: null, label: 'Preserve original' },
+                  ...sampleRateOptions.map((rate) => ({
+                    value: rate,
+                    label: `${rate / 1000} kHz`,
+                  })),
+                ],
+              },
+            ]}
+            onChange={(value) => onOptionChange('sampleRate', value)}
+          />
+          <Select
+            label="Channels"
+            value={options.channels}
+            groups={[
+              {
+                options: [
+                  { value: 'auto', label: 'Auto (match source)' },
+                  { value: 2, label: 'Stereo' },
+                  { value: 1, label: 'Mono' },
+                ],
+              },
+            ]}
+            onChange={(value) => onOptionChange('channels', value)}
+          />
         </div>
         {!formatSupportsCoverArt(options.format) && (
           <p className="format-warning">⚠️ WAV does not support cover art.</p>
