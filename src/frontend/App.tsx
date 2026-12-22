@@ -1,57 +1,76 @@
 import { type ComponentType, useEffect, useState } from 'react';
 import { Footer } from './components/Footer';
 import { OperationPicker } from './components/OperationPicker';
+import { clearSettings } from './hooks/useSettings';
+import {
+  getPageTitle,
+  OPERATION_NAMES,
+  type Operation,
+  SITE_NAME,
+} from './operations';
 import './styles.css';
 import { ConvertTool } from './tools/ConvertTool';
 import { CoverTool } from './tools/CoverTool';
 import { MergeTool } from './tools/MergeTool';
 import { NoiseTool } from './tools/NoiseTool';
 import { RetagTool } from './tools/RetagTool';
-import { RetagWavTool } from './tools/RetagWavTool';
+import { SplitTool } from './tools/SplitTool';
 import { TrimTool } from './tools/TrimTool';
 import { VisualizeTool } from './tools/VisualizeTool';
-import type { Operation, ToolProps } from './types';
+import type { ToolProps } from './types';
 
 const TOOLS: Record<Operation, ComponentType<ToolProps>> = {
   convert: ConvertTool,
   trim: TrimTool,
+  split: SplitTool,
   merge: MergeTool,
   retag: RetagTool,
-  'retag-wav': RetagWavTool,
   noise: NoiseTool,
   visualize: VisualizeTool,
   cover: CoverTool,
 };
 
-const OPERATIONS = Object.keys(TOOLS) as Operation[];
+const findOperation = (name: string) =>
+  OPERATION_NAMES.find((operation) => operation === name);
 
-const getOperationFromHash = (): Operation | undefined => {
-  const hash = window.location.hash.slice(1);
-  return OPERATIONS.find((operation) => operation === hash);
+type AppProps = {
+  /** The tool of the page. The home page has none and starts with the first. */
+  pageOperation?: Operation;
 };
 
-export default function App() {
-  const [operation, setOperation] = useState<Operation>('convert');
+export default function App({ pageOperation }: AppProps) {
+  const [operation, setOperation] = useState<Operation>(
+    pageOperation ?? 'convert',
+  );
   const [resetCounts, setResetCounts] = useState<
     Partial<Record<Operation, number>>
   >({});
 
+  // Every tool has its own page, but switching doesn't load it, so files and
+  // results stay.
   const changeOperation = (nextOperation: Operation) => {
+    if (nextOperation === operation) return;
     setOperation(nextOperation);
-    window.history.replaceState(null, '', `#${nextOperation}`);
+    window.history.pushState(null, '', `/${nextOperation}`);
+    document.title = getPageTitle(nextOperation);
   };
 
   useEffect(() => {
-    const syncWithHash = () => {
-      const hashOperation = getOperationFromHash();
-      if (hashOperation) setOperation(hashOperation);
+    const syncWithPath = () => {
+      const pathOperation = findOperation(window.location.pathname.slice(1));
+      setOperation(pathOperation ?? 'convert');
+      document.title = pathOperation ? getPageTitle(pathOperation) : SITE_NAME;
     };
-    if (!getOperationFromHash()) {
-      window.history.replaceState(null, '', '#convert');
+    // Tools used to be at "/#trim".
+    const hash = window.location.hash.slice(1);
+    const hashOperation =
+      hash === 'retag-wav' ? 'convert' : findOperation(hash);
+    if (hashOperation) {
+      window.history.replaceState(null, '', `/${hashOperation}`);
+      syncWithPath();
     }
-    syncWithHash();
-    window.addEventListener('hashchange', syncWithHash);
-    return () => window.removeEventListener('hashchange', syncWithHash);
+    window.addEventListener('popstate', syncWithPath);
+    return () => window.removeEventListener('popstate', syncWithPath);
   }, []);
 
   return (
@@ -59,7 +78,7 @@ export default function App() {
       <OperationPicker operation={operation} onChange={changeOperation} />
 
       {/* All tools stay mounted, so switching keeps their files and results. */}
-      {OPERATIONS.map((toolOperation) => {
+      {OPERATION_NAMES.map((toolOperation) => {
         const Tool = TOOLS[toolOperation];
         const resetCount = resetCounts[toolOperation] ?? 0;
         return (
@@ -68,12 +87,13 @@ export default function App() {
             hidden={operation !== toolOperation}
           >
             <Tool
-              onReset={() =>
+              onReset={() => {
+                clearSettings(toolOperation);
                 setResetCounts((prev) => ({
                   ...prev,
                   [toolOperation]: resetCount + 1,
-                }))
-              }
+                }));
+              }}
             />
           </div>
         );

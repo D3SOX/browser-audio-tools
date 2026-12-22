@@ -1,4 +1,4 @@
-import { downloadFFmpegCore } from '../lib/audioProcessor';
+import { downloadFFmpegCore } from '../lib/ffmpegCore';
 
 function prepareOfflineUse() {
   downloadFFmpegCore().catch((error) => {

@@ -1,4 +1,4 @@
-import { TAGGABLE_FORMATS } from '../api';
+import { TAGGABLE_FORMATS, VIDEO_EXTENSIONS } from '../api';
 
 type FileKindConfig = {
   accept: string;
@@ -24,32 +24,20 @@ const AUDIO_EXTENSIONS = [
   'm4a',
   'aac',
   'wma',
-  'webm',
 ];
+const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS];
 
 const toAccept = (extensions: string[]) =>
   extensions.map((ext) => `.${ext}`).join(',');
 
 export const FILE_KINDS = {
+  // Videos work everywhere too, as FFmpeg only reads their audio.
   audio: {
-    accept: `audio/*,${toAccept(AUDIO_EXTENSIONS)}`,
+    accept: `audio/*,video/*,${toAccept(MEDIA_EXTENSIONS)}`,
     matches: (file) =>
-      file.type.startsWith('audio/') ||
-      AUDIO_EXTENSIONS.includes(getExtension(file)),
-    label: 'an audio file',
-  },
-  mp3: {
-    accept: '.mp3,audio/mpeg',
-    matches: (file) =>
-      getExtension(file) === 'mp3' || file.type === 'audio/mpeg',
-    label: 'an MP3 file',
-  },
-  wav: {
-    accept: '.wav,.wave,audio/wav',
-    matches: (file) =>
-      ['wav', 'wave'].includes(getExtension(file)) ||
-      ['audio/wav', 'audio/x-wav', 'audio/wave'].includes(file.type),
-    label: 'a WAV file',
+      /^(audio|video)\//.test(file.type) ||
+      MEDIA_EXTENSIONS.includes(getExtension(file)),
+    label: 'an audio or video file',
   },
   taggable: {
     accept: toAccept(Object.keys(TAGGABLE_FORMATS)),

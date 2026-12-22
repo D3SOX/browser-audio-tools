@@ -1,9 +1,10 @@
 import { zipSync } from 'fflate';
 import {
   addNoiseAndConcat,
+  type CoverChange,
   convertAudio as convertAudioLib,
-  convertWavToMp3WithMetadata,
   extractCover as extractCoverLib,
+  findSilences as findSilencesLib,
   type GenericConvertOptions,
   type ID3Metadata,
   type JobOptions,
@@ -19,6 +20,7 @@ import {
 
 export type {
   Channels,
+  CoverChange,
   GenericConvertOptions,
   ID3Metadata,
   JobOptions,
@@ -32,9 +34,9 @@ export type {
 } from '../lib/audioProcessor';
 export {
   FORMAT_CONFIG,
-  getTrimFormat,
-  isTrimPassthrough,
+  guessTrimOutput,
   TAGGABLE_FORMATS,
+  VIDEO_EXTENSIONS,
 } from '../lib/audioProcessor';
 
 export interface FileResult {
@@ -86,43 +88,62 @@ export async function readTags(file: File): Promise<FileTags> {
   return { tags, cover: cover && toBlob(cover, '') };
 }
 
-export async function convertWavToMp3(
-  wavFile: File,
-  tagSource: File | null,
-  tags: ID3Metadata,
-  outputFilename: string,
-  cover: Blob | null,
-  job?: JobOptions,
-): Promise<FileResult> {
-  return toFileResult(
-    await convertWavToMp3WithMetadata(
-      await readBytes(wavFile),
-      tagSource && {
-        data: await readBytes(tagSource),
-        filename: tagSource.name,
-      },
-      tags,
-      outputFilename,
-      cover && (await readBytes(cover)),
-      job,
-    ),
-  );
+export interface TagChanges {
+  /** Take all tags and the cover art from this file. */
+  source: File | null;
+  /** Tags to change afterwards */
+  tags: Partial<ID3Metadata>;
+  cover: Blob | null;
 }
 
 export async function convertAudio(
   file: File,
   options: GenericConvertOptions,
+  { source, tags, cover }: TagChanges,
   job?: JobOptions,
 ): Promise<FileResult> {
   return toFileResult(
-    await convertAudioLib(await readBytes(file), file.name, options, job),
+    await convertAudioLib(
+      await readBytes(file),
+      file.name,
+      options,
+      {
+        source: source && {
+          data: await readBytes(source),
+          filename: source.name,
+        },
+        tags,
+        cover: cover && (await readBytes(cover)),
+      },
+      job,
+    ),
   );
+}
+
+/** Convert a file the browser can't decode itself. */
+export async function convertToWav(
+  file: File,
+  job?: JobOptions,
+): Promise<Blob> {
+  const { blob } = await convertAudio(
+    file,
+    {
+      format: 'wav',
+      bitrate: '',
+      sampleRate: null,
+      channels: 'auto',
+      loudness: null,
+    },
+    { source: null, tags: {}, cover: null },
+    job,
+  );
+  return blob;
 }
 
 export async function retagAudio(
   file: File,
   tags: Partial<ID3Metadata>,
-  cover: Blob | null,
+  cover: CoverChange<Blob>,
   job?: JobOptions,
 ): Promise<FileResult> {
   return toFileResult(
@@ -130,10 +151,18 @@ export async function retagAudio(
       await readBytes(file),
       file.name,
       tags,
-      cover && (await readBytes(cover)),
+      cover instanceof Blob ? await readBytes(cover) : cover,
       job,
     ),
   );
+}
+
+export async function findSilences(
+  file: File,
+  options: { threshold: number; duration: number },
+  job?: JobOptions,
+): Promise<number[]> {
+  return findSilencesLib(await readBytes(file), file.name, options, job);
 }
 
 export async function trimAudio(

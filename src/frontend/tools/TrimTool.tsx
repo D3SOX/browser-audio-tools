@@ -1,20 +1,7 @@
-import {
-  type ChangeEvent,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react';
-import WaveSurfer from 'wavesurfer.js';
-import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
-import {
-  FORMAT_CONFIG,
-  getTrimFormat,
-  isTrimPassthrough,
-  type TrimOptions,
-  trimAudio,
-} from '../api';
+import { type ChangeEvent, useEffect, useId, useRef, useState } from 'react';
+import type { Region } from 'wavesurfer.js/dist/plugins/regions.js';
+import { guessTrimOutput, type TrimOptions, trimAudio } from '../api';
+import { ActionIcon } from '../components/ActionIcon';
 import { ActionsSection } from '../components/ActionsSection';
 import { Checkbox } from '../components/Checkbox';
 import {
@@ -24,42 +11,52 @@ import {
 } from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
-import { Select } from '../components/Select';
+import { SilenceSelects } from '../components/SilenceSelects';
+import { WaveformPlayer } from '../components/WaveformPlayer';
 import { useJob } from '../hooks/useJob';
+import { useSettings } from '../hooks/useSettings';
+import { useWaveform } from '../hooks/useWaveform';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
-import { loadWaveform } from '../utils/loadWaveform';
+import { formatTime } from '../utils/formatTime';
 import { splitFilename } from '../utils/splitFilename';
 
-const DEFAULT_OPTIONS: TrimOptions = {
-  startTime: 0,
-  endTime: 0,
+type Settings = Pick<
+  TrimOptions,
+  'format' | 'bitrate' | 'silenceThreshold' | 'silenceDuration'
+>;
+/** Options that belong to one file */
+type Edit = Omit<TrimOptions, keyof Settings>;
+
+const DEFAULT_SETTINGS: Settings = {
   format: 'source',
   bitrate: DEFAULT_BITRATE,
-  removeSilence: false,
   silenceThreshold: -50,
   silenceDuration: 0.5,
+};
+
+const DEFAULT_EDIT: Edit = {
+  startTime: 0,
+  endTime: 0,
+  removeSilence: false,
   fadeIn: 0,
   fadeOut: 0,
 };
 
-function formatTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  const ms = Math.floor((seconds % 1) * 100);
-  return `${mins}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
+const FADE_COLOR = 'rgb(0 0 0 / 55%)';
+
+/** Shades the parts of the selection that fade. */
+function getFadeBackground({ startTime, endTime, fadeIn, fadeOut }: Edit) {
+  const getWidth = (fade: number) =>
+    `${Math.min(100, (fade / (endTime - startTime)) * 100)}%`;
+  return [
+    `linear-gradient(to right, ${FADE_COLOR}, transparent) left / ${getWidth(fadeIn)} 100% no-repeat`,
+    `linear-gradient(to left, ${FADE_COLOR}, transparent) right / ${getWidth(fadeOut)} 100% no-repeat`,
+  ].join(', ');
 }
 
 function createRegionContent(): HTMLElement {
   const div = document.createElement('div');
-  div.style.cssText = `
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    pointer-events: none;
-    box-sizing: border-box;
-  `;
+  div.style.cssText = 'position: absolute; inset: 0; pointer-events: none;';
   return div;
 }
 
@@ -81,179 +78,103 @@ function parseTime(str: string): number | null {
 
 export function TrimTool({ onReset }: ToolProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [settings, updateSettings] = useSettings('trim', DEFAULT_SETTINGS);
+  const [edit, setEdit] = useState(DEFAULT_EDIT);
+  const options: TrimOptions = { ...settings, ...edit };
+  const { startTime, endTime, fadeIn, fadeOut } = edit;
+  const selectionDuration = endTime - startTime;
   const job = useJob();
   const trimStartId = useId();
   const trimEndId = useId();
   const fadeInId = useId();
   const fadeOutId = useId();
-  const volumeId = useId();
-  const waveformRef = useRef<HTMLDivElement>(null);
-  const wavesurferRef = useRef<WaveSurfer | null>(null);
-  const regionsRef = useRef<InstanceType<typeof RegionsPlugin> | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [startTimeInput, setStartTimeInput] = useState('0:00.00');
-  const [endTimeInput, setEndTimeInput] = useState('0:00.00');
-  const [volume, setVolume] = useState(1.0);
+  const regionRef = useRef<Region | null>(null);
+  const isPreviewRef = useRef(false);
+  // What is typed into the time fields, while they have the focus
+  const [startTimeInput, setStartTimeInput] = useState<string | null>(null);
+  const [endTimeInput, setEndTimeInput] = useState<string | null>(null);
 
-  // Update WaveSurfer volume when volume state changes
-  useEffect(() => {
-    wavesurferRef.current?.setVolume(volume);
-  }, [volume]);
+  const updateEdit = (update: Partial<Edit>) =>
+    setEdit((prev) => ({ ...prev, ...update }));
 
-  const updateOptions = useCallback(
-    (update: Partial<TrimOptions>) =>
-      setOptions((prev) => ({ ...prev, ...update })),
-    [],
-  );
-
-  // Initialize WaveSurfer when file changes
-  useEffect(() => {
-    if (!file || !waveformRef.current) return;
-
-    setIsLoading(true);
-    setLoadError(null);
-
-    // Create regions plugin
-    const regions = RegionsPlugin.create();
-    regionsRef.current = regions;
-
-    // Create WaveSurfer instance with visible colors
-    const ws = WaveSurfer.create({
-      container: waveformRef.current,
-      waveColor: '#818cf8',
-      progressColor: '#4f46e5',
-      cursorColor: '#FFD600',
-      cursorWidth: 2,
-      height: 128,
-      normalize: true,
-      barWidth: 2,
-      barGap: 1,
-      barRadius: 2,
-      plugins: [regions],
-    });
-
-    wavesurferRef.current = ws;
-
-    ws.on('ready', () => {
-      setIsLoading(false);
-      const dur = ws.getDuration();
-      setDuration(dur);
-
-      // Create initial region spanning the whole file with visible styling
+  const waveform = useWaveform(file, {
+    onReady: (regions, duration) => {
       const region = regions.addRegion({
         start: 0,
-        end: dur,
-        color: 'rgba(244, 63, 94, 0.25)',
+        end: duration,
         drag: true,
         resize: true,
         content: createRegionContent(),
       });
+      regionRef.current = region;
+      updateEdit({ startTime: 0, endTime: duration });
+      region.on('update-end', () =>
+        updateEdit({ startTime: region.start, endTime: region.end }),
+      );
+    },
+    // Linear, like FFmpeg's default
+    getGain: (time) => {
+      if (!isPreviewRef.current) return 1;
+      const getLevel = (elapsed: number, fade: number) =>
+        fade > 0 ? Math.max(0, elapsed / Math.min(fade, selectionDuration)) : 1;
+      return Math.min(
+        1,
+        getLevel(time - startTime, fadeIn),
+        getLevel(endTime - time, fadeOut),
+      );
+    },
+    shortcuts: {
+      i: () => select(waveform.currentTime, endTime),
+      o: () => select(startTime, waveform.currentTime),
+      p: () => playSelection(),
+    },
+  });
+  const { duration, currentTime, isPlaying } = waveform;
 
-      updateOptions({ startTime: 0, endTime: dur });
-      setStartTimeInput(formatTime(0));
-      setEndTimeInput(formatTime(dur));
-
-      // Listen to region updates
-      region.on('update-end', () => {
-        updateOptions({ startTime: region.start, endTime: region.end });
-        setStartTimeInput(formatTime(region.start));
-        setEndTimeInput(formatTime(region.end));
-      });
-    });
-
-    ws.on('timeupdate', (time) => {
-      setCurrentTime(time);
-    });
-
-    ws.on('play', () => setIsPlaying(true));
-    ws.on('pause', () => setIsPlaying(false));
-    ws.on('finish', () => setIsPlaying(false));
-
-    const stopLoading = loadWaveform(ws, file, (message) => {
-      setIsLoading(false);
-      setLoadError(message);
-    });
-
-    return () => {
-      stopLoading();
-      ws.destroy();
-      wavesurferRef.current = null;
-      regionsRef.current = null;
-    };
-  }, [file, updateOptions]);
-
-  // Update region when time inputs change programmatically
-  const updateRegion = useCallback((start: number, end: number) => {
-    if (!regionsRef.current) return;
-    const regions = regionsRef.current.getRegions();
-    if (regions.length > 0) {
-      regions[0]?.setOptions({ start, end });
-    }
-  }, []);
-
-  const handleStartTimeChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setStartTimeInput(value);
-    const parsed = parseTime(value);
-    if (parsed !== null && parsed >= 0 && parsed < options.endTime) {
-      updateOptions({ startTime: parsed });
-      updateRegion(parsed, options.endTime);
-    }
-  };
-
-  const handleEndTimeChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setEndTimeInput(value);
-    const parsed = parseTime(value);
-    if (parsed !== null && parsed > options.startTime && parsed <= duration) {
-      updateOptions({ endTime: parsed });
-      updateRegion(options.startTime, parsed);
-    }
-  };
-
-  const handleStartTimeBlur = () => {
-    setStartTimeInput(formatTime(options.startTime));
-  };
-
-  const handleEndTimeBlur = () => {
-    setEndTimeInput(formatTime(options.endTime));
-  };
-
-  const togglePlayPause = () => {
-    if (!wavesurferRef.current) return;
-    wavesurferRef.current.playPause();
+  const select = (start: number, end: number) => {
+    if (start < 0 || start >= end || end > duration) return;
+    updateEdit({ startTime: start, endTime: end });
+    regionRef.current?.setOptions({ start, end });
   };
 
   const playSelection = () => {
-    regionsRef.current?.getRegions()[0]?.play(true);
+    isPreviewRef.current = true;
+    waveform.play(startTime, endTime);
   };
 
-  const selectAll = () => {
-    updateOptions({ startTime: 0, endTime: duration });
-    setStartTimeInput(formatTime(0));
-    setEndTimeInput(formatTime(duration));
-    updateRegion(0, duration);
+  useEffect(() => {
+    if (!isPlaying) isPreviewRef.current = false;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    const content = regionRef.current?.content;
+    if (content) content.style.background = getFadeBackground(edit);
+  }, [edit]);
+
+  const handleStartTimeChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setStartTimeInput(e.target.value);
+    const time = parseTime(e.target.value);
+    if (time !== null) select(time, endTime);
   };
 
-  const selectionDuration = options.endTime - options.startTime;
+  const handleEndTimeChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setEndTimeInput(e.target.value);
+    const time = parseTime(e.target.value);
+    if (time !== null) select(startTime, time);
+  };
 
-  const inputFilename = file?.name ?? '';
-  const isPassthrough = isTrimPassthrough(options, inputFilename);
-  const format = getTrimFormat(options, inputFilename);
-  const isLossless = format !== undefined && FORMAT_CONFIG[format].lossless;
+  const { isPassthrough, isLossless } = guessTrimOutput(
+    options,
+    file?.name ?? '',
+  );
 
   const submit = () => {
     if (!file) {
       job.showError('Please choose an audio file to trim.');
       return;
     }
-    if (options.startTime >= options.endTime) {
-      job.showError('Start time must be before end time.');
+    if (selectionDuration <= 0) {
+      job.showError('Please wait until the waveform is loaded.');
       return;
     }
     job.run(async (batchJob) => {
@@ -275,7 +196,7 @@ export function TrimTool({ onReset }: ToolProps) {
           files={file ? [file] : []}
           onFiles={([nextFile]) => {
             setFile(nextFile ?? null);
-            setOptions(DEFAULT_OPTIONS);
+            setEdit(DEFAULT_EDIT);
             job.clear();
           }}
           onReject={job.showError}
@@ -284,118 +205,79 @@ export function TrimTool({ onReset }: ToolProps) {
 
       {file && (
         <Section title="Select trim region">
-          <div className="waveform-container">
-            {isLoading && (
-              <div className="waveform-loading">
-                <span className="spinner" /> Loading waveform...
-              </div>
-            )}
-            {loadError && (
-              <div className="status-message error" role="alert">
-                {loadError}
-              </div>
-            )}
-            <div ref={waveformRef} className="waveform" />
-          </div>
+          <WaveformPlayer
+            waveform={waveform}
+            shortcuts={[
+              { key: 'I O', label: 'start/end here' },
+              { key: 'P', label: 'preview' },
+            ]}
+          >
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              disabled={!duration}
+              onClick={playSelection}
+            >
+              Preview selection
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              disabled={!duration}
+              onClick={() => select(0, duration)}
+            >
+              Select all
+            </button>
+          </WaveformPlayer>
 
-          <div className="trim-controls">
-            <div className="trim-time-inputs">
-              <div className="input-group input-group-compact">
-                <label htmlFor={trimStartId}>Start</label>
+          <div className="trim-time-inputs">
+            <div className="input-group input-group-compact">
+              <label htmlFor={trimStartId}>Start</label>
+              <div className="input-with-button">
                 <input
                   id={trimStartId}
                   type="text"
-                  value={startTimeInput}
+                  value={startTimeInput ?? formatTime(startTime)}
                   onChange={handleStartTimeChange}
-                  onBlur={handleStartTimeBlur}
-                  placeholder="0:00.00"
+                  onBlur={() => setStartTimeInput(null)}
                 />
+                <button
+                  type="button"
+                  aria-label="Start at the playhead"
+                  title="Start at the playhead"
+                  disabled={currentTime >= endTime}
+                  onClick={() => select(currentTime, endTime)}
+                >
+                  <ActionIcon path="M6 4v16M20 12H10M14 8l-4 4 4 4" />
+                </button>
               </div>
-              <div className="input-group input-group-compact">
-                <label htmlFor={trimEndId}>End</label>
+            </div>
+            <div className="input-group input-group-compact">
+              <label htmlFor={trimEndId}>End</label>
+              <div className="input-with-button">
                 <input
                   id={trimEndId}
                   type="text"
-                  value={endTimeInput}
+                  value={endTimeInput ?? formatTime(endTime)}
                   onChange={handleEndTimeChange}
-                  onBlur={handleEndTimeBlur}
-                  placeholder="0:00.00"
+                  onBlur={() => setEndTimeInput(null)}
                 />
-              </div>
-              <div className="trim-duration-display">
-                <span className="trim-duration-label">Selection:</span>
-                <span className="trim-duration-value">
-                  {formatTime(selectionDuration)}
-                </span>
+                <button
+                  type="button"
+                  aria-label="End at the playhead"
+                  title="End at the playhead"
+                  disabled={currentTime <= startTime}
+                  onClick={() => select(startTime, currentTime)}
+                >
+                  <ActionIcon path="M18 4v16M4 12h10M10 8l4 4-4 4" />
+                </button>
               </div>
             </div>
-
-            <div className="trim-playback-controls">
-              <button
-                type="button"
-                className="btn btn-icon"
-                onClick={togglePlayPause}
-                title={isPlaying ? 'Pause' : 'Play'}
-              >
-                {isPlaying ? (
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    width="20"
-                    height="20"
-                    aria-hidden="true"
-                  >
-                    <title>Pause</title>
-                    <rect x="6" y="4" width="4" height="16" />
-                    <rect x="14" y="4" width="4" height="16" />
-                  </svg>
-                ) : (
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    width="20"
-                    height="20"
-                    aria-hidden="true"
-                  >
-                    <title>Play</title>
-                    <polygon points="5,3 19,12 5,21" />
-                  </svg>
-                )}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={playSelection}
-              >
-                Preview selection
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-small"
-                onClick={selectAll}
-              >
-                Select all
-              </button>
-              <div className="slider-group">
-                <label htmlFor={volumeId}>
-                  Volume: {Math.round(volume * 100)}%
-                </label>
-                <input
-                  type="range"
-                  id={volumeId}
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={volume}
-                  onChange={(e) => setVolume(Number(e.target.value))}
-                />
-              </div>
-            </div>
-
-            <div className="trim-current-time">
-              <span>{formatTime(currentTime)}</span>
-              <span className="trim-time-separator">/</span>
-              <span>{formatTime(duration)}</span>
+            <div className="trim-duration-display">
+              <span className="trim-duration-label">Selection:</span>
+              <span className="trim-duration-value">
+                {formatTime(selectionDuration)}
+              </span>
             </div>
           </div>
         </Section>
@@ -406,7 +288,7 @@ export function TrimTool({ onReset }: ToolProps) {
           <div className="options-grid">
             <FormatSelect
               value={options.format}
-              onChange={(format) => updateOptions({ format })}
+              onChange={(format) => updateSettings({ format })}
               original={{
                 value: 'source',
                 label: isPassthrough
@@ -416,7 +298,7 @@ export function TrimTool({ onReset }: ToolProps) {
             />
             <BitrateSelect
               value={options.bitrate}
-              onChange={(bitrate) => updateOptions({ bitrate })}
+              onChange={(bitrate) => updateSettings({ bitrate })}
               disabledReason={
                 isPassthrough
                   ? 'Bitrate is preserved when keeping the original format.'
@@ -431,9 +313,9 @@ export function TrimTool({ onReset }: ToolProps) {
                 type="number"
                 min={0}
                 step={0.5}
-                value={options.fadeIn}
+                value={fadeIn}
                 onChange={(e) =>
-                  updateOptions({ fadeIn: Number(e.target.value) || 0 })
+                  updateEdit({ fadeIn: Number(e.target.value) || 0 })
                 }
               />
             </div>
@@ -444,9 +326,9 @@ export function TrimTool({ onReset }: ToolProps) {
                 type="number"
                 min={0}
                 step={0.5}
-                value={options.fadeOut}
+                value={fadeOut}
                 onChange={(e) =>
-                  updateOptions({ fadeOut: Number(e.target.value) || 0 })
+                  updateEdit({ fadeOut: Number(e.target.value) || 0 })
                 }
               />
             </div>
@@ -459,45 +341,21 @@ export function TrimTool({ onReset }: ToolProps) {
           <div className="silence-removal-section">
             <Checkbox
               checked={options.removeSilence}
-              onChange={(e) =>
-                updateOptions({ removeSilence: e.target.checked })
-              }
+              onChange={(e) => updateEdit({ removeSilence: e.target.checked })}
             >
               <span>Remove silence from selection</span>
             </Checkbox>
 
             {options.removeSilence && (
               <div className="options-grid silence-options">
-                <Select
-                  label="Silence threshold"
-                  value={options.silenceThreshold}
-                  groups={[
-                    {
-                      options: [
-                        { value: -60, label: '-60 dB (very quiet)' },
-                        { value: -50, label: '-50 dB (quiet)' },
-                        { value: -40, label: '-40 dB (moderate)' },
-                        { value: -30, label: '-30 dB (aggressive)' },
-                      ],
-                    },
-                  ]}
-                  onChange={(value) =>
-                    updateOptions({ silenceThreshold: value })
+                <SilenceSelects
+                  threshold={options.silenceThreshold}
+                  duration={options.silenceDuration}
+                  onThresholdChange={(silenceThreshold) =>
+                    updateSettings({ silenceThreshold })
                   }
-                />
-                <Select
-                  label="Min silence duration"
-                  value={options.silenceDuration}
-                  groups={[
-                    {
-                      options: [0.1, 0.25, 0.5, 1, 2].map((seconds) => ({
-                        value: seconds,
-                        label: `${seconds}s`,
-                      })),
-                    },
-                  ]}
-                  onChange={(value) =>
-                    updateOptions({ silenceDuration: value })
+                  onDurationChange={(silenceDuration) =>
+                    updateSettings({ silenceDuration })
                   }
                 />
               </div>

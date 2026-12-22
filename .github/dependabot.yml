@@ -12,13 +12,14 @@ updates:
         patterns:
           - "react"
           - "react-dom"
+      # The wrapper and its cores are released together
+      ffmpeg:
+        patterns:
+          - "@ffmpeg/*"
       # Everything else shares one PR, except for major versions
       minor-and-patch:
         patterns:
           - "*"
-        # Needs a matching CORE_VERSION and hashes in audioProcessor.ts
-        exclude-patterns:
-          - "@ffmpeg/*"
         update-types:
           - "minor"
           - "patch"

@@ -3,10 +3,12 @@ import {
   convertAudio,
   FORMAT_CONFIG,
   type GenericConvertOptions,
+  type ID3Metadata,
   type OutputFormat,
   processFiles,
 } from '../api';
 import { ActionsSection } from '../components/ActionsSection';
+import { CoverArtPicker } from '../components/CoverArtPicker';
 import {
   BitrateSelect,
   CoverArtWarning,
@@ -14,10 +16,23 @@ import {
 } from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { FileList } from '../components/FileList';
+import { MetadataFields } from '../components/MetadataFields';
+import { OutputFilenameSection } from '../components/OutputFilenameSection';
 import { Section } from '../components/Section';
 import { Select } from '../components/Select';
 import { useJob } from '../hooks/useJob';
-import { DEFAULT_BITRATE, type ToolProps } from '../types';
+import { useOutputFilename } from '../hooks/useOutputFilename';
+import { useSettings } from '../hooks/useSettings';
+import { useTagSource } from '../hooks/useTagSource';
+import {
+  ALBUM_FIELDS,
+  DEFAULT_BITRATE,
+  EMPTY_TAGS,
+  TAG_FIELDS,
+  type TagField,
+  type ToolProps,
+} from '../types';
+import { splitFilename } from '../utils/splitFilename';
 
 const DEFAULT_OPTIONS: GenericConvertOptions = {
   format: 'mp3',
@@ -29,12 +44,44 @@ const DEFAULT_OPTIONS: GenericConvertOptions = {
 
 export function ConvertTool({ onReset }: ToolProps) {
   const [files, setFiles] = useState<File[]>([]);
-  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [options, updateOptions] = useSettings('convert', DEFAULT_OPTIONS);
   const job = useJob();
-  const { label, lossless, sampleRates } = FORMAT_CONFIG[options.format];
+  const { label, lossless, sampleRates, ext } = FORMAT_CONFIG[options.format];
 
-  const updateOptions = (update: Partial<GenericConvertOptions>) =>
-    setOptions((prev) => ({ ...prev, ...update }));
+  const isBatch = files.length > 1;
+  const tagSource = useTagSource();
+  // Only what differs from the tag source, or from the files without one
+  const [changedTags, setChangedTags] = useState<Partial<ID3Metadata>>({});
+  const [newCover, setNewCover] = useState<Blob | null>(null);
+  const sourceTags = tagSource.content?.tags ?? EMPTY_TAGS;
+  const tags = { ...sourceTags, ...changedTags };
+
+  const nameSource = tagSource.file ?? files[0];
+  const filename = useOutputFilename(
+    tags,
+    nameSource ? splitFilename(nameSource.name).base : 'output',
+  );
+
+  const changeTag = (field: TagField, value: string) =>
+    setChangedTags(({ [field]: _, ...rest }) =>
+      value === sourceTags[field] ? rest : { ...rest, [field]: value },
+    );
+
+  // A single file takes everything from the tag source. Several files have
+  // their own titles and numbers, so they only get what the form shows.
+  const getTagChanges = () =>
+    isBatch
+      ? {
+          source: null,
+          tags: Object.fromEntries(
+            ALBUM_FIELDS.filter((field) => tags[field]).map((field) => [
+              field,
+              tags[field],
+            ]),
+          ),
+          cover: newCover ?? tagSource.content?.cover ?? null,
+        }
+      : { source: tagSource.file, tags: changedTags, cover: newCover };
 
   const changeFormat = (format: OutputFormat) => {
     const isRateSupported =
@@ -51,11 +98,23 @@ export function ConvertTool({ onReset }: ToolProps) {
       job.showError('Please choose an audio file to convert.');
       return;
     }
+    const tagChanges = getTagChanges();
     job.run(async (batchJob) => {
       const result = await processFiles(
         files,
         `converted_${options.format}.zip`,
-        (file, fileJob) => convertAudio(file, options, fileJob),
+        async (file, fileJob) => {
+          const { blob, filename: defaultFilename } = await convertAudio(
+            file,
+            options,
+            tagChanges,
+            fileJob,
+          );
+          return {
+            blob,
+            filename: isBatch ? defaultFilename : `${filename.name}.${ext}`,
+          };
+        },
         batchJob,
       );
       const quality = lossless
@@ -80,6 +139,7 @@ export function ConvertTool({ onReset }: ToolProps) {
           multiple
           onFiles={(nextFiles) => {
             setFiles(nextFiles);
+            filename.setCustomName(null);
             job.clear();
           }}
           onReject={job.showError}
@@ -152,9 +212,60 @@ export function ConvertTool({ onReset }: ToolProps) {
         )}
       </Section>
 
+      <Section title="Tags (optional)">
+        <details className="disclosure">
+          <summary>Change tags or cover art</summary>
+          <FileDropzone
+            label="Select a file to copy tags from"
+            files={tagSource.file ? [tagSource.file] : []}
+            small
+            secondary
+            cta="Tag source (optional)"
+            hint="Copy tags & artwork from another file"
+            onFiles={([file]) => {
+              if (!file) return;
+              tagSource.select(file);
+              setChangedTags({});
+              setNewCover(null);
+              filename.setCustomName(null);
+            }}
+            onReject={job.showError}
+          />
+          <div className="retag-metadata-layout">
+            <CoverArtPicker
+              cover={newCover ?? tagSource.content?.cover ?? null}
+              emptyLabel="Keep"
+              onChange={setNewCover}
+              action={
+                newCover
+                  ? { label: 'Undo', onClick: () => setNewCover(null) }
+                  : undefined
+              }
+            />
+            <MetadataFields
+              fields={isBatch ? ALBUM_FIELDS : TAG_FIELDS}
+              entries={[tags]}
+              disabled={tagSource.loading}
+              keepEmpty={isBatch || !tagSource.content}
+              onChange={changeTag}
+            />
+          </div>
+          <p className="hint">
+            {tagSource.file && !tagSource.loading && !tagSource.content
+              ? `Could not read the tags of ${tagSource.file.name}.`
+              : 'Without changes, the files keep their tags and cover art.'}
+          </p>
+        </details>
+      </Section>
+
+      {files.length === 1 && (
+        <OutputFilenameSection filename={filename} extension={ext} />
+      )}
+
       <ActionsSection
         job={job}
         submitLabel={`Convert to ${label}`}
+        disabled={tagSource.loading}
         onSubmit={submit}
         onReset={onReset}
       />

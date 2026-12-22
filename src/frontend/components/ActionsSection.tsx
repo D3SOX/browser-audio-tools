@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Job } from '../hooks/useJob';
 import { Section } from './Section';
 
@@ -13,18 +14,20 @@ const CAPTIONS_PLACEHOLDER =
   'data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:00.500%0AAudio%20preview';
 
 function Preview({ file }: { file: Job['files'][number] }) {
+  const [isPlayable, setIsPlayable] = useState(true);
   if (file.type.startsWith('image/')) {
     return <img src={file.url} alt={file.name} />;
   }
-  if (file.type === 'audio/aiff') {
+  // For example, most browsers can't play AIFF and ALAC.
+  if (!isPlayable) {
     return (
       <p className="preview-note">
-        Preview not available for AIFF. Please download to listen.
+        Your browser can't play this format. Download the file to listen.
       </p>
     );
   }
   return (
-    <audio controls src={file.url}>
+    <audio controls src={file.url} onError={() => setIsPlayable(false)}>
       <track
         kind="captions"
         label="Captions for audio preview"
@@ -129,7 +132,7 @@ export function ActionsSection({
             </div>
           ) : (
             <div className="result-preview">
-              <Preview file={download} />
+              <Preview key={download.url} file={download} />
             </div>
           )}
         </div>

@@ -8,6 +8,7 @@ import { Section } from '../components/Section';
 import { Select } from '../components/Select';
 import { Switch } from '../components/Switch';
 import { useJob } from '../hooks/useJob';
+import { useSettings } from '../hooks/useSettings';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
 
 const DEFAULT_OPTIONS: NoiseOptions = {
@@ -34,13 +35,10 @@ const ChevronIcon = ({ path }: { path: string }) => (
 
 export function NoiseTool({ onReset }: ToolProps) {
   const [files, setFiles] = useState<File[]>([]);
-  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [options, updateOptions] = useSettings('noise', DEFAULT_OPTIONS);
   const job = useJob();
   const durationId = useId();
   const volumeId = useId();
-
-  const updateOptions = (update: Partial<NoiseOptions>) =>
-    setOptions((prev) => ({ ...prev, ...update }));
 
   const submit = () => {
     if (files.length === 0) {

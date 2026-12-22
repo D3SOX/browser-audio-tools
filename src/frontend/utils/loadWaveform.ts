@@ -1,6 +1,5 @@
 import type WaveSurfer from 'wavesurfer.js';
-import { convertAudio } from '../api';
-import { DEFAULT_BITRATE } from '../types';
+import { convertToWav } from '../api';
 
 function load(ws: WaveSurfer, url: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -30,17 +29,7 @@ export function loadWaveform(
     } catch (error) {
       if (signal.aborted) return;
       console.info('Converting the file to WAV, the browser failed:', error);
-      const { blob } = await convertAudio(
-        file,
-        {
-          format: 'wav',
-          bitrate: DEFAULT_BITRATE,
-          sampleRate: null,
-          channels: 'auto',
-          loudness: null,
-        },
-        { signal },
-      );
+      const blob = await convertToWav(file, { signal });
       if (signal.aborted) return;
       URL.revokeObjectURL(url);
       url = URL.createObjectURL(blob);

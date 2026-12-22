@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  type CoverChange,
   type FileTags,
   type ID3Metadata,
   processFiles,
@@ -16,12 +17,7 @@ import { useJob } from '../hooks/useJob';
 import { getTagFilename, useOutputFilename } from '../hooks/useOutputFilename';
 import { useTagReader } from '../hooks/useTagReader';
 import { useTagSource } from '../hooks/useTagSource';
-import {
-  EMPTY_TAGS,
-  TAG_FIELDS,
-  type TagField,
-  type ToolProps,
-} from '../types';
+import { ALBUM_FIELDS, EMPTY_TAGS, TAG_FIELDS, type ToolProps } from '../types';
 import { splitFilename } from '../utils/splitFilename';
 
 type Track = FileTags & {
@@ -43,13 +39,10 @@ const getChangedTags = ({ tags, originalTags }: Track): Partial<ID3Metadata> =>
     ),
   );
 
-// Every track has its own title and number.
-const ALBUM_FIELDS: TagField[] = ['artist', 'album', 'year', 'genre'];
-
 export function RetagTool({ onReset }: ToolProps) {
   const [tracks, setTracks] = useState<Track[]>([]);
-  // Replaces the cover art of all tracks
-  const [newCover, setNewCover] = useState<Blob | null>(null);
+  // Applies to all tracks
+  const [newCover, setNewCover] = useState<CoverChange<Blob>>('keep');
   const reader = useTagReader();
   const donor = useTagSource();
   const job = useJob();
@@ -67,7 +60,7 @@ export function RetagTool({ onReset }: ToolProps) {
 
   const selectFiles = async (files: File[]) => {
     job.clear();
-    setNewCover(null);
+    setNewCover('keep');
     filename.setCustomName(null);
     setTracks(files.map((file) => createTrack(file, null)));
     const results = await reader.read(files);
@@ -80,6 +73,14 @@ export function RetagTool({ onReset }: ToolProps) {
       );
     }
   };
+
+  const shownCover = {
+    keep: isBatch ? null : (firstTrack?.cover ?? null),
+    remove: null,
+  };
+  const cover = newCover instanceof Blob ? newCover : shownCover[newCover];
+  const emptyCoverLabel =
+    newCover === 'remove' ? 'Removed' : isBatch ? 'Keep' : undefined;
 
   const updateAllTags = (update: Partial<ID3Metadata>) =>
     setTracks((prev) =>
@@ -161,6 +162,7 @@ export function RetagTool({ onReset }: ToolProps) {
             label="Select a file to import tags from"
             files={donor.file ? [donor.file] : []}
             small
+            secondary
             cta="Tag source (optional)"
             hint="Import tags & artwork from"
             onFiles={([file]) => file && donor.select(file)}
@@ -172,9 +174,9 @@ export function RetagTool({ onReset }: ToolProps) {
           fields={[...fields, 'cover']}
           source={donor}
           disabled={reader.loading}
-          onImport={(tags, cover) => {
+          onImport={(tags, importedCover) => {
             updateAllTags(tags);
-            if (cover) setNewCover(cover);
+            if (importedCover) setNewCover(importedCover);
           }}
         />
       </Section>
@@ -191,9 +193,16 @@ export function RetagTool({ onReset }: ToolProps) {
       >
         <div className="retag-metadata-layout">
           <CoverArtPicker
-            cover={newCover ?? (isBatch ? null : (firstTrack?.cover ?? null))}
-            emptyLabel={isBatch ? 'Keep' : undefined}
+            cover={cover}
+            emptyLabel={emptyCoverLabel}
             onChange={setNewCover}
+            action={
+              newCover !== 'keep'
+                ? { label: 'Undo', onClick: () => setNewCover('keep') }
+                : cover || isBatch
+                  ? { label: 'Remove', onClick: () => setNewCover('remove') }
+                  : undefined
+            }
           />
           <MetadataFields
             fields={fields}

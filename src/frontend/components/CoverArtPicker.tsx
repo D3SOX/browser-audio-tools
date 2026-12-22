@@ -6,12 +6,15 @@ type CoverArtPickerProps = {
   /** Shown while there is no cover. */
   emptyLabel?: string;
   onChange: (cover: Blob) => void;
+  /** Extra button, to remove the cover or to undo that */
+  action?: { label: string; onClick: () => void };
 };
 
 export function CoverArtPicker({
   cover,
   emptyLabel = 'No cover',
   onChange,
+  action,
 }: CoverArtPickerProps) {
   const inputId = useId();
   const previewUrl = useObjectUrl(cover);
@@ -70,6 +73,15 @@ export function CoverArtPicker({
           </svg>
         </label>
       </div>
+      {action && (
+        <button
+          type="button"
+          className="cover-art-action"
+          onClick={action.onClick}
+        >
+          {action.label}
+        </button>
+      )}
     </div>
   );
 }
