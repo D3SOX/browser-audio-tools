@@ -12,9 +12,23 @@ updates:
         patterns:
           - "react"
           - "react-dom"
+      # Everything else shares one PR, except for major versions
+      minor-and-patch:
+        patterns:
+          - "*"
+        # Needs a matching CORE_VERSION and hashes in audioProcessor.ts
+        exclude-patterns:
+          - "@ffmpeg/*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"

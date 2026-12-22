@@ -44,5 +44,8 @@ jobs:
       - name: Type check
         run: bun run check
 
+      - name: Install FFmpeg for the tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run tests
         run: bun test

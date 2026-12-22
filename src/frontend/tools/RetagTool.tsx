@@ -1,0 +1,264 @@
+import { useState } from 'react';
+import {
+  type FileTags,
+  type ID3Metadata,
+  processFiles,
+  retagAudio,
+} from '../api';
+import { ActionsSection } from '../components/ActionsSection';
+import { CoverArtPicker } from '../components/CoverArtPicker';
+import { FileDropzone } from '../components/FileDropzone';
+import { MetadataFields } from '../components/MetadataFields';
+import { MetadataImportPanel } from '../components/MetadataImportPanel';
+import { OutputFilenameSection } from '../components/OutputFilenameSection';
+import { Section } from '../components/Section';
+import { useJob } from '../hooks/useJob';
+import { getTagFilename, useOutputFilename } from '../hooks/useOutputFilename';
+import { useTagReader } from '../hooks/useTagReader';
+import { useTagSource } from '../hooks/useTagSource';
+import {
+  EMPTY_TAGS,
+  TAG_FIELDS,
+  type TagField,
+  type ToolProps,
+} from '../types';
+import { splitFilename } from '../utils/splitFilename';
+
+type Track = FileTags & {
+  file: File;
+  /** The tags in the file, to only save what was changed. */
+  originalTags: ID3Metadata;
+};
+
+const createTrack = (file: File, content: FileTags | null): Track => {
+  const { tags, cover } = content ?? { tags: EMPTY_TAGS, cover: null };
+  return { file, tags, cover, originalTags: tags };
+};
+
+// Leaves fields alone that weren't edited, also when reading the tags failed.
+const getChangedTags = ({ tags, originalTags }: Track): Partial<ID3Metadata> =>
+  Object.fromEntries(
+    TAG_FIELDS.filter((field) => tags[field] !== originalTags[field]).map(
+      (field) => [field, tags[field]],
+    ),
+  );
+
+// Every track has its own title and number.
+const ALBUM_FIELDS: TagField[] = ['artist', 'album', 'year', 'genre'];
+
+export function RetagTool({ onReset }: ToolProps) {
+  const [tracks, setTracks] = useState<Track[]>([]);
+  // Replaces the cover art of all tracks
+  const [newCover, setNewCover] = useState<Blob | null>(null);
+  const reader = useTagReader();
+  const donor = useTagSource();
+  const job = useJob();
+
+  const [firstTrack] = tracks;
+  const isBatch = tracks.length > 1;
+  const fields = isBatch ? ALBUM_FIELDS : TAG_FIELDS;
+  const { base = 'output', extension = 'mp3' } = firstTrack
+    ? splitFilename(firstTrack.file.name)
+    : {};
+  const filename = useOutputFilename(
+    firstTrack?.tags ?? EMPTY_TAGS,
+    `${base}_retagged`,
+  );
+
+  const selectFiles = async (files: File[]) => {
+    job.clear();
+    setNewCover(null);
+    filename.setCustomName(null);
+    setTracks(files.map((file) => createTrack(file, null)));
+    const results = await reader.read(files);
+    if (!results) return;
+    setTracks(files.map((file, i) => createTrack(file, results[i] ?? null)));
+    const unread = files.filter((_, i) => !results[i]);
+    if (unread.length > 0) {
+      job.showError(
+        `Could not read the tags of ${unread.map(({ name }) => name).join(', ')}. Fields you leave empty keep their value.`,
+      );
+    }
+  };
+
+  const updateAllTags = (update: Partial<ID3Metadata>) =>
+    setTracks((prev) =>
+      prev.map((track) => ({ ...track, tags: { ...track.tags, ...update } })),
+    );
+
+  const updateTags = (index: number, update: Partial<ID3Metadata>) =>
+    setTracks((prev) =>
+      prev.map((track, i) =>
+        i === index ? { ...track, tags: { ...track.tags, ...update } } : track,
+      ),
+    );
+
+  const numberTracks = () =>
+    setTracks((prev) =>
+      prev.map((track, i) => ({
+        ...track,
+        tags: { ...track.tags, track: String(i + 1) },
+      })),
+    );
+
+  const submit = () => {
+    if (!firstTrack) {
+      job.showError('Please choose a file to edit.');
+      return;
+    }
+    const getOutputFilename = ({ file, tags }: Track) => {
+      if (!isBatch) return `${filename.name}.${extension}`;
+      const tagFilename = filename.fromTags ? getTagFilename(tags) : null;
+      return tagFilename
+        ? `${tagFilename}.${splitFilename(file.name).extension}`
+        : file.name;
+    };
+    job.run(async (batchJob) => {
+      const result = await processFiles(
+        tracks.map(({ file }) => file),
+        'retagged.zip',
+        async (file, fileJob, i) => {
+          const track = tracks[i] ?? firstTrack;
+          const { blob } = await retagAudio(
+            file,
+            getChangedTags(track),
+            newCover,
+            fileJob,
+          );
+          return { blob, filename: getOutputFilename(track) };
+        },
+        batchJob,
+      );
+      return {
+        result,
+        status: isBatch
+          ? `Saved new tags for ${result.files.length} of ${tracks.length} files. Ready to download ZIP.`
+          : 'New tags saved. Ready to download.',
+      };
+    });
+  };
+
+  return (
+    <>
+      <Section title="Choose audio files">
+        <p className="hint">
+          Pick one file or a whole album. Optionally pull tags and cover art
+          from another file.
+        </p>
+        <div className="convert-files-grid">
+          <FileDropzone
+            label="Select files to edit"
+            files={tracks.map(({ file }) => file)}
+            kind="taggable"
+            multiple
+            small
+            cta="Files to edit"
+            hint="MP3, FLAC, M4A, OGG, or Opus"
+            onFiles={selectFiles}
+            onReject={job.showError}
+          />
+          <FileDropzone
+            label="Select a file to import tags from"
+            files={donor.file ? [donor.file] : []}
+            small
+            cta="Tag source (optional)"
+            hint="Import tags & artwork from"
+            onFiles={([file]) => file && donor.select(file)}
+            onReject={job.showError}
+          />
+        </div>
+        <MetadataImportPanel
+          title="From tag source"
+          fields={[...fields, 'cover']}
+          source={donor}
+          disabled={reader.loading}
+          onImport={(tags, cover) => {
+            updateAllTags(tags);
+            if (cover) setNewCover(cover);
+          }}
+        />
+      </Section>
+
+      <Section
+        title={
+          <>
+            {isBatch ? 'Edit all files' : 'Edit metadata'}
+            {reader.loading && (
+              <span className="loading-text"> (loading...)</span>
+            )}
+          </>
+        }
+      >
+        <div className="retag-metadata-layout">
+          <CoverArtPicker
+            cover={newCover ?? (isBatch ? null : (firstTrack?.cover ?? null))}
+            emptyLabel={isBatch ? 'Keep' : undefined}
+            onChange={setNewCover}
+          />
+          <MetadataFields
+            fields={fields}
+            entries={tracks.map(({ tags }) => tags)}
+            disabled={!firstTrack || reader.loading}
+            onChange={(field, value) => updateAllTags({ [field]: value })}
+          />
+        </div>
+        <p className="hint">
+          {isBatch
+            ? 'Changes apply to every file. Fields with different values stay as they are until you edit them.'
+            : 'Existing metadata is prefilled from the file. The audio is not re-encoded.'}
+        </p>
+      </Section>
+
+      {isBatch && (
+        <Section title="Titles and track numbers">
+          <ol className="track-list">
+            {tracks.map(({ file, tags }, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: files can repeat and keep their order
+              <li key={i} className="track-list-item">
+                <span className="file-list-name">{file.name}</span>
+                <input
+                  type="text"
+                  aria-label={`Track number of ${file.name}`}
+                  placeholder="#"
+                  value={tags.track}
+                  disabled={reader.loading}
+                  onChange={(e) => updateTags(i, { track: e.target.value })}
+                />
+                <input
+                  type="text"
+                  aria-label={`Title of ${file.name}`}
+                  placeholder="Track title"
+                  value={tags.title}
+                  disabled={reader.loading}
+                  onChange={(e) => updateTags(i, { title: e.target.value })}
+                />
+              </li>
+            ))}
+          </ol>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            disabled={reader.loading}
+            onClick={numberTracks}
+          >
+            Number tracks 1–{tracks.length}
+          </button>
+        </Section>
+      )}
+
+      <OutputFilenameSection
+        filename={filename}
+        extension={extension}
+        batch={isBatch}
+      />
+
+      <ActionsSection
+        job={job}
+        submitLabel="Save tags"
+        disabled={reader.loading}
+        onSubmit={submit}
+        onReset={onReset}
+      />
+    </>
+  );
+}

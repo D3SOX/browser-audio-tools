@@ -1,80 +1,55 @@
-import type { GenericConvertOptions } from '../api';
-import type { Operation } from '../types';
+import type { Job } from '../hooks/useJob';
+import { Section } from './Section';
 
 type ActionsSectionProps = {
-  processing: boolean;
-  loadingMetadata: boolean;
-  loadingRetagMetadata: boolean;
-  progress: number | null;
-  status: string | null;
-  error: string | null;
-  downloadUrl: string | null;
-  downloadName: string | null;
-  previewUrl: string | null;
-  batchPreviews?:
-    | { name: string; url: string; type: 'audio' | 'image' }[]
-    | null;
-  operation: Operation;
-  genericConvertOptions: GenericConvertOptions;
+  job: Job;
+  submitLabel: string;
+  disabled?: boolean;
   onSubmit: () => void;
   onReset: () => void;
 };
 
-const isAiffFile = (name?: string | null) => !!name && /\.aiff?$/i.test(name);
+const CAPTIONS_PLACEHOLDER =
+  'data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:00.500%0AAudio%20preview';
+
+function Preview({ file }: { file: Job['files'][number] }) {
+  if (file.type.startsWith('image/')) {
+    return <img src={file.url} alt={file.name} />;
+  }
+  if (file.type === 'audio/aiff') {
+    return (
+      <p className="preview-note">
+        Preview not available for AIFF. Please download to listen.
+      </p>
+    );
+  }
+  return (
+    <audio controls src={file.url}>
+      <track
+        kind="captions"
+        label="Captions for audio preview"
+        src={CAPTIONS_PLACEHOLDER}
+      />
+    </audio>
+  );
+}
 
 export function ActionsSection({
-  processing,
-  loadingMetadata,
-  loadingRetagMetadata,
-  progress,
-  status,
-  error,
-  downloadUrl,
-  downloadName,
-  previewUrl,
-  batchPreviews,
-  operation,
-  genericConvertOptions,
+  job,
+  submitLabel,
+  disabled = false,
   onSubmit,
   onReset,
 }: ActionsSectionProps) {
-  const captionsPlaceholder =
-    'data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:00.500%0AAudio%20preview';
-
-  const submitLabel =
-    operation === 'noise'
-      ? 'Add noise + concat'
-      : operation === 'cover'
-        ? 'Extract cover'
-        : operation === 'retag-wav'
-          ? 'Convert to MP3'
-          : operation === 'retag'
-            ? 'Retag MP3'
-            : operation === 'trim'
-              ? 'Trim audio'
-              : operation === 'visualize'
-                ? 'Generate PNG'
-                : `Convert to ${genericConvertOptions.format.toUpperCase()}`;
-
-  // Trim has extra sections, and retag-wav and retag have the output filename
-  // section, so the step number is 5. Other operations have 3 sections before
-  // run, so the step is 4.
-  const stepNumber =
-    operation === 'trim' || operation === 'retag-wav' || operation === 'retag'
-      ? 5
-      : 4;
+  const { processing, progress, status, error, download, files } = job;
 
   return (
-    <section className="section">
-      <h2 className="section-title">
-        <span className="step-number">{stepNumber}</span>
-        Run
-      </h2>
+    <Section title="Run">
       <div className="actions">
         <button
           className="btn btn-primary"
           onClick={onSubmit}
-          disabled={processing || loadingMetadata || loadingRetagMetadata}
+          disabled={processing || disabled}
           type="button"
         >
           {processing ? (
@@ -88,18 +63,18 @@ export function ActionsSection({
         </button>
         <button
           className="btn btn-secondary"
-          onClick={onReset}
-          disabled={processing}
+          onClick={processing ? job.cancel : onReset}
           type="button"
         >
-          Reset
+          {processing ? 'Cancel' : 'Reset'}
         </button>
-        {processing && progress !== null && (
+        {processing && (
           <div className="progress-inline">
             <div
               className="progress-bar"
               role="progressbar"
-              aria-valuenow={progress ?? 0}
+              aria-label="Progress"
+              aria-valuenow={progress}
               aria-valuemin={0}
               aria-valuemax={100}
             >
@@ -120,13 +95,13 @@ export function ActionsSection({
         {error && <div className="status-message error">{error}</div>}
       </div>
 
-      {downloadUrl && downloadName && (
+      {download && (
         <div className="result-card">
           <div className="result-header">
             <span className="result-label">Result ready</span>
             <a
-              href={downloadUrl}
-              download={downloadName}
+              href={download.url}
+              download={download.name}
               className="download-link"
             >
               <svg
@@ -140,65 +115,25 @@ export function ActionsSection({
                 <polyline points="7,10 12,15 17,10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              {downloadName}
+              {download.name}
             </a>
           </div>
-          {batchPreviews && batchPreviews.length > 0 && (
+          {download.type === 'application/zip' ? (
             <div className="result-preview batch-preview">
-              {batchPreviews.map((item) =>
-                item.type === 'image' ? (
-                  <div key={item.url} className="preview-item">
-                    <img src={item.url} alt={item.name} />
-                    <span className="preview-name">{item.name}</span>
-                  </div>
-                ) : (
-                  <div key={item.url} className="preview-item">
-                    {isAiffFile(item.name) ? (
-                      <>
-                        <span className="preview-name">{item.name}</span>
-                        <span className="preview-note">
-                          Preview not available for AIFF. Please download to
-                          listen.
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <audio controls src={item.url}>
-                          <track
-                            kind="captions"
-                            label="Captions for audio preview"
-                            src={captionsPlaceholder}
-                          />
-                        </audio>
-                        <span className="preview-name">{item.name}</span>
-                      </>
-                    )}
-                  </div>
-                ),
-              )}
+              {files.map((file) => (
+                <div key={file.url} className="preview-item">
+                  <Preview file={file} />
+                  <span className="preview-name">{file.name}</span>
+                </div>
+              ))}
             </div>
-          )}
-          {!batchPreviews && previewUrl && (
+          ) : (
             <div className="result-preview">
-              {operation === 'cover' || operation === 'visualize' ? (
-                <img src={previewUrl} alt="Preview" />
-              ) : isAiffFile(downloadName) ? (
-                <p className="preview-note">
-                  Preview not available for AIFF. Please download to listen.
-                </p>
-              ) : (
-                <audio controls src={previewUrl}>
-                  <track
-                    kind="captions"
-                    label="Captions for audio preview"
-                    src={captionsPlaceholder}
-                  />
-                </audio>
-              )}
+              <Preview file={download} />
             </div>
           )}
         </div>
       )}
-    </section>
+    </Section>
   );
 }

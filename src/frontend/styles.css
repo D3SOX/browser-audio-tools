@@ -428,6 +428,19 @@ body::before {
   box-shadow: 0 4px 16px var(--accent-glow);
 }
 
+/* Hidden tools aren't counted, so the steps always start after the picker. */
+.card {
+  counter-reset: step;
+}
+
+.section {
+  counter-increment: step;
+}
+
+.step-number::before {
+  content: counter(step);
+}
+
 [data-theme="light"] .step-number {
   color: #fff;
 }
@@ -598,10 +611,80 @@ body::before {
   flex-shrink: 0;
 }
 
+.file-list-actions {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.file-list-actions button {
+  display: inline-flex;
+  padding: 0.35rem;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--transition-fast);
+}
+
+.file-list-actions button:hover:not(:disabled) {
+  color: var(--accent-primary);
+}
+
+.file-list-actions button:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.file-list-actions svg {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.file-list-item:has(.file-list-actions) {
+  gap: 0.75rem;
+  padding-block: 0.35rem;
+}
+
+.file-list-item:has(.file-list-actions) .file-list-name {
+  flex: 1;
+}
+
+/* Track editor for several files */
+.track-list {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.track-list-item {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) 4rem minmax(0, 3fr);
+  gap: 0.75rem;
+  align-items: center;
+  font-size: 0.85rem;
+}
+
+.track-list-item .file-list-name {
+  max-width: none;
+}
+
+@media (max-width: 480px) {
+  .track-list-item {
+    grid-template-columns: 4rem minmax(0, 1fr);
+  }
+
+  .track-list-item .file-list-name {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ===== Radio Card Group (Operation Picker) ===== */
 .radio-group {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 0.75rem;
 }
 
@@ -1122,6 +1205,8 @@ input[type="text"]:disabled,
 
 /* ===== Status Messages ===== */
 .status-message {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   margin-top: 1.25rem;
   padding: 0.85rem 1.1rem;
   border-radius: 10px;
@@ -1360,6 +1445,12 @@ input[type="text"]:disabled,
   min-width: 0;
 }
 
+@media (min-width: 481px) {
+  .retag-fields-grid:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* ===== Responsive ===== */
 @media (max-width: 640px) {
   .radio-group {
@@ -1372,17 +1463,12 @@ input[type="text"]:disabled,
 
   .retag-metadata-layout {
     flex-direction: column;
+    align-items: stretch;
     gap: 1.25rem;
   }
 
   .cover-art-container {
     align-self: center;
-  }
-}
-
-@media (max-width: 400px) {
-  .radio-group {
-    grid-template-columns: 1fr;
   }
 }
 
