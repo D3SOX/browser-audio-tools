@@ -104,7 +104,8 @@ export function TrimTool({ onReset }: ToolProps) {
         end: duration,
         drag: true,
         resize: true,
-        minLength: 0.05,
+        // Less than what the time fields can show, so it only prevents empty ones
+        minLength: 0.005,
         content: createRegionContent(),
       });
       regionRef.current = region;
