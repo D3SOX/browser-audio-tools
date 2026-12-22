@@ -1,0 +1,141 @@
+import { type ChangeEvent, type DragEvent, useRef, useState } from 'react';
+import { FILE_KINDS, type FileKind } from '../utils/fileKinds';
+import { formatSize } from '../utils/formatSize';
+
+const AUDIO_HINT = 'Supports WAV, FLAC, AIFF, MP3, OGG, Opus, M4A, and more.';
+
+type FileDropzoneProps = {
+  label: string;
+  files: File[];
+  kind?: FileKind;
+  multiple?: boolean;
+  small?: boolean;
+  cta?: string;
+  hint?: string;
+  /** Shown with the selected files when a new selection adds to them. */
+  addMoreHint?: string;
+  onFiles: (files: File[]) => void;
+  /** Called after onFiles when some files have the wrong type. */
+  onReject: (message: string) => void;
+};
+
+export function FileDropzone({
+  label,
+  files,
+  kind = 'audio',
+  multiple = false,
+  small = false,
+  cta = 'Click to browse or drag & drop',
+  hint = multiple
+    ? `${AUDIO_HINT} Select multiple files for batch processing.`
+    : AUDIO_HINT,
+  addMoreHint,
+  onFiles,
+  onReject,
+}: FileDropzoneProps) {
+  const [dragOver, setDragOver] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { accept, matches, label: kindLabel } = FILE_KINDS[kind];
+  const hasFiles = files.length > 0;
+
+  const addFiles = (fileList: FileList | null) => {
+    const selected = Array.from(fileList ?? []).slice(
+      0,
+      multiple ? undefined : 1,
+    );
+    const accepted = selected.filter(matches);
+    if (accepted.length > 0) onFiles(accepted);
+
+    const rejected = selected.filter((file) => !accepted.includes(file));
+    if (rejected.length > 0) {
+      onReject(
+        rejected.length === 1
+          ? `"${rejected[0]?.name}" is not ${kindLabel}.`
+          : `Skipped ${rejected.length} files. Each one has to be ${kindLabel}.`,
+      );
+    }
+  };
+
+  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    addFiles(event.target.files);
+    // Lets the same file be selected again.
+    event.target.value = '';
+  };
+  const handleDrop = (event: DragEvent) => {
+    event.preventDefault();
+    setDragOver(false);
+    addFiles(event.dataTransfer.files);
+  };
+
+  return (
+    <>
+      <input
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        onChange={handleChange}
+        hidden
+        ref={inputRef}
+      />
+      <button
+        type="button"
+        className={`file-dropzone ${small ? 'file-dropzone-small' : ''} ${dragOver ? 'drag-over' : ''} ${hasFiles ? 'has-file' : ''}`}
+        aria-label={label}
+        onClick={() => inputRef.current?.click()}
+        onDrop={handleDrop}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+      >
+        <div className="file-dropzone-label">
+          <div className="file-icon">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              {hasFiles ? (
+                <>
+                  <path d="M9 12l2 2 4-4" />
+                  <circle cx="12" cy="12" r="10" />
+                </>
+              ) : (
+                <>
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17,8 12,3 7,8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </>
+              )}
+            </svg>
+          </div>
+          <div className="file-text">
+            {hasFiles ? (
+              <>
+                <span className="file-name">
+                  {files.length === 1
+                    ? files[0]?.name
+                    : `${files.length} files selected`}
+                </span>
+                <span className="file-size">
+                  {formatSize(files.reduce((sum, file) => sum + file.size, 0))}
+                </span>
+                {addMoreHint && (
+                  <span className="file-hint">{addMoreHint}</span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="file-cta">{cta}</span>
+                <span className="file-hint">{hint}</span>
+              </>
+            )}
+          </div>
+        </div>
+      </button>
+    </>
+  );
+}

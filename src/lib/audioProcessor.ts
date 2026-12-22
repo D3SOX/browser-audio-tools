@@ -2,14 +2,20 @@ import { FFmpeg } from '@ffmpeg/ffmpeg';
 
 export type ProgressCallback = (progress: { percent: number }) => void;
 
+export interface JobOptions {
+  onProgress?: ProgressCallback;
+  /** Aborting stops FFmpeg and rejects the job with an AbortError. */
+  signal?: AbortSignal;
+}
+
 export type NoiseType = 'white' | 'pink';
 
 export interface NoiseOptions {
-  durationSeconds?: number;
-  noiseVolume?: number;
-  noiseType?: NoiseType;
-  bitrate?: string;
-  prependNoise?: boolean;
+  durationSeconds: number;
+  noiseVolume: number;
+  noiseType: NoiseType;
+  bitrate: string;
+  prependNoise: boolean;
 }
 
 export interface ProcessResult {
@@ -174,8 +180,11 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
         await ffmpeg.load({ coreURL, wasmURL });
       } catch (error) {
         ffmpeg = null;
-        loadPromise = null;
         throw translateFFmpegLoadError(error);
+      } finally {
+        // Cancelling a job or a crash terminates the worker, so the next job
+        // has to be able to load FFmpeg again.
+        loadPromise = null;
       }
     })();
   }
@@ -186,52 +195,78 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
   return ffmpeg;
 }
 
+type TempFile = (extension: string) => string;
+
 /**
  * Run a job with exclusive access to FFmpeg. ffmpeg.wasm has one worker and
  * one in-memory file system, so overlapping jobs would mix up progress events
  * and could delete each other's files. Jobs run one after another instead.
+ *
+ * `tempFile` returns a unique path that is deleted when the job ends.
  */
-function withFFmpeg<T>(job: (ff: FFmpeg) => Promise<T>): Promise<T> {
-  const run = jobQueue.then(async () => job(await ensureFFmpegLoaded()));
+function withFFmpeg<T>(
+  signal: AbortSignal | undefined,
+  job: (ff: FFmpeg, tempFile: TempFile) => Promise<T>,
+): Promise<T> {
+  const run = jobQueue.then(async () => {
+    signal?.throwIfAborted();
+    const ff = await ensureFFmpegLoaded();
+    signal?.throwIfAborted();
+
+    // The worker can't receive messages while FFmpeg runs, so stop it.
+    const stop = () => ff.terminate();
+    signal?.addEventListener('abort', stop, { once: true });
+
+    const files: string[] = [];
+    const tempFile: TempFile = (extension) => {
+      tempFileCounter += 1;
+      const name = `file_${tempFileCounter}.${extension}`;
+      files.push(name);
+      return name;
+    };
+    try {
+      return await job(ff, tempFile);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', stop);
+      // Some files never get created (e.g. output of a failed run).
+      await Promise.allSettled(files.map((name) => ff.deleteFile(name)));
+    }
+  });
   jobQueue = run.catch(() => {});
   return run;
 }
 
-async function cleanupFiles(ff: FFmpeg, names: string[]): Promise<void> {
-  // Some files never get created (e.g. output of a failed run).
-  await Promise.allSettled(names.map((name) => ff.deleteFile(name)));
-}
-
-// ffmpeg.wasm's writeFile transfers the Uint8Array's underlying ArrayBuffer to
-// its worker, which detaches it for the caller. If the caller keeps a reference
-// (e.g. cover art stored in React state and reused across invocations), the
-// next call fails with "attempting to access detached ArrayBuffer". Copy
-// buffers the caller keeps before handing them off.
-async function writeFileCopy(
-  ff: FFmpeg,
-  path: string,
-  data: Uint8Array,
-): Promise<void> {
-  await ff.writeFile(path, data.slice());
-}
-
-function createTempFileName(prefix: string, extension: string): string {
-  tempFileCounter += 1;
-  return `${prefix}_${tempFileCounter}.${extension}`;
-}
-
-function getSafeExtension(filename: string, fallback: string): string {
+function getExtension(filename: string): string {
   const ext = filename.includes('.')
     ? filename.split('.').pop()?.toLowerCase()
     : undefined;
-  return ext && /^[a-z0-9]+$/.test(ext) ? ext : fallback;
+  return ext && /^[a-z0-9]+$/.test(ext) ? ext : 'bin';
+}
+
+function getBaseName(filename: string): string {
+  return filename.replace(/\.[^.]+$/, '');
+}
+
+/** Hand a file to FFmpeg. This transfers the buffer, which empties `data`. */
+async function writeInput(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  data: Uint8Array,
+  filename: string,
+): Promise<string> {
+  const path = tempFile(getExtension(filename));
+  await ff.writeFile(path, data);
+  return path;
 }
 
 /**
- * Run FFmpeg and fail when it exits with a non-zero code. Returns the last
- * log lines, which help explain empty output.
+ * Run FFmpeg and fail when it exits with a non-zero code. Returns the last log
+ * lines.
  */
-async function execWithProgress(
+async function exec(
   ff: FFmpeg,
   args: string[],
   onProgress?: ProgressCallback,
@@ -240,7 +275,7 @@ async function execWithProgress(
   const logs: string[] = [];
 
   const logHandler = ({ message }: { message: string }) => {
-    if (logs.length >= 10) {
+    if (logs.length >= 50) {
       logs.shift();
     }
     logs.push(message);
@@ -257,10 +292,7 @@ async function execWithProgress(
   };
 
   ff.on('log', logHandler);
-  if (onProgress) {
-    ff.on('progress', progressHandler);
-  }
-
+  ff.on('progress', progressHandler);
   try {
     const exitCode = await ff.exec(args);
     if (exitCode !== 0) {
@@ -268,327 +300,133 @@ async function execWithProgress(
         `FFmpeg failed with exit code ${exitCode}.${formatLogDetails(logs)}`,
       );
     }
-    // Signal completion
     onProgress?.({ percent: 100 });
     return logs;
   } finally {
     ff.off('log', logHandler);
-    if (onProgress) {
-      ff.off('progress', progressHandler);
-    }
+    ff.off('progress', progressHandler);
   }
 }
 
 function formatLogDetails(logs: string[]): string {
-  return logs.length > 0 ? ` Details: ${logs.join(' | ')}` : '';
+  return logs.length > 0 ? ` Details: ${logs.slice(-10).join(' | ')}` : '';
 }
 
-async function readOutputFile(ff: FFmpeg, path: string): Promise<Uint8Array> {
+async function readOutput(
+  ff: FFmpeg,
+  path: string,
+  logs: string[],
+): Promise<Uint8Array> {
   const data = await ff.readFile(path);
-  if (!(data instanceof Uint8Array)) {
-    throw new Error('Unexpected ffmpeg output');
+  if (!(data instanceof Uint8Array) || data.length === 0) {
+    throw new Error(`FFmpeg produced an empty file.${formatLogDetails(logs)}`);
   }
   return data;
-}
-
-export function addNoiseAndConcat(
-  input: Uint8Array,
-  options: NoiseOptions = {},
-  onProgress?: ProgressCallback,
-): Promise<ProcessResult> {
-  const noiseColor: NoiseType = options.noiseType ?? 'pink';
-  const duration = Math.max(1, options.durationSeconds ?? 180);
-  const amplitude = options.noiseVolume ?? 0.05;
-  const bitrate = options.bitrate ?? '192k';
-  const prependNoise = options.prependNoise ?? false;
-
-  let filterComplex: string;
-  if (noiseColor === 'pink') {
-    // Always filter the noise (input 0)
-    if (prependNoise) {
-      // Prepend: filtered noise first, then audio
-      filterComplex =
-        '[0:a]highpass=f=20,lowpass=f=4000[n];[n][1:a]concat=n=2:v=0:a=1[aout]';
-    } else {
-      // Append: audio first, then filtered noise
-      filterComplex =
-        '[0:a]highpass=f=20,lowpass=f=4000[n];[1:a][n]concat=n=2:v=0:a=1[aout]';
-    }
-  } else {
-    if (prependNoise) {
-      // Prepend: noise first, then audio
-      filterComplex = '[0:a][1:a]concat=n=2:v=0:a=1[aout]';
-    } else {
-      // Append: audio first, then noise
-      filterComplex = '[1:a][0:a]concat=n=2:v=0:a=1[aout]';
-    }
-  }
-
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName('noise_input', 'mp3');
-    const outputName = createTempFileName('noise_output', 'mp3');
-    try {
-      await ff.writeFile(inputName, input);
-      await execWithProgress(
-        ff,
-        [
-          '-f',
-          'lavfi',
-          '-i',
-          `anoisesrc=color=${noiseColor}:duration=${duration}:amplitude=${amplitude}`,
-          '-i',
-          inputName,
-          '-filter_complex',
-          filterComplex,
-          '-map',
-          '[aout]',
-          '-c:a',
-          'libmp3lame',
-          '-b:a',
-          bitrate,
-          '-y',
-          outputName,
-        ],
-        onProgress,
-      );
-      return {
-        data: await readOutputFile(ff, outputName),
-        filename: 'output.mp3',
-        mime: 'audio/mpeg',
-      };
-    } finally {
-      await cleanupFiles(ff, [inputName, outputName]);
-    }
-  });
-}
-
-export function extractCover(
-  input: Uint8Array,
-  onProgress?: ProgressCallback,
-): Promise<ProcessResult> {
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName('cover_input', 'mp3');
-    const outputName = createTempFileName('cover_output', 'jpg');
-    try {
-      await ff.writeFile(inputName, input);
-      try {
-        await execWithProgress(
-          ff,
-          ['-i', inputName, '-an', '-vcodec', 'copy', '-y', outputName],
-          onProgress,
-        );
-      } catch (error) {
-        throw new Error(
-          `No embedded cover art found. ${error instanceof Error ? error.message : ''}`.trim(),
-        );
-      }
-      const data = await readOutputFile(ff, outputName);
-      const mime = detectImageMimeType(data);
-      return {
-        data,
-        filename: `cover.${IMAGE_EXTENSIONS[mime]}`,
-        mime,
-      };
-    } finally {
-      await cleanupFiles(ff, [inputName, outputName]);
-    }
-  });
 }
 
 export interface ID3Metadata {
   title: string;
   artist: string;
   album: string;
-  year?: string;
-  track?: string;
-  genre?: string;
+  year: string;
+  track: string;
+  genre: string;
 }
 
-/**
- * Parse the global tags of an FFMETADATA file. Values may contain escaped
- * `=`, `;`, `#`, `\` and newline characters. Stream and chapter sections
- * follow the global tags and are ignored.
- */
-export function parseFFMetadata(text: string): ID3Metadata {
-  const metadata: ID3Metadata = {
-    title: '',
-    artist: '',
-    album: '',
-    year: '',
-    track: '',
-    genre: '',
+interface AudioInfo {
+  codec: string;
+  sampleRate: number;
+  channels: number;
+  /** Bits per sample, or null for lossy codecs, which don't have a bit depth. */
+  bitDepth: number | null;
+  isFloat: boolean;
+  /** Ogg files keep their tags in the audio stream instead of the container. */
+  isOgg: boolean;
+  /** Stream index of the embedded cover art. */
+  coverIndex: number | null;
+  tags: ID3Metadata;
+}
+
+interface ProbeStream {
+  index: number;
+  codec_type?: string;
+  codec_name?: string;
+  sample_fmt?: string;
+  sample_rate?: string;
+  channels?: number;
+  bits_per_sample?: number;
+  bits_per_raw_sample?: string;
+  disposition?: { attached_pic?: number };
+  tags?: Record<string, string>;
+}
+
+interface ProbeOutput {
+  streams?: ProbeStream[];
+  format?: { format_name?: string; tags?: Record<string, string> };
+}
+
+const LOSSLESS_CODECS = /^(pcm_|flac$|alac$|wavpack$|ape$|tta$)/;
+
+async function probe(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  path: string,
+): Promise<AudioInfo> {
+  const outputPath = tempFile('json');
+  const exitCode = await ff.ffprobe([
+    '-v',
+    'error',
+    '-show_streams',
+    '-show_format',
+    '-of',
+    'json',
+    path,
+    '-o',
+    outputPath,
+  ]);
+  if (exitCode !== 0) {
+    throw new Error('Could not read this file. It may be damaged.');
+  }
+  const json = await ff.readFile(outputPath);
+  const { streams = [], format }: ProbeOutput = JSON.parse(
+    json instanceof Uint8Array ? new TextDecoder().decode(json) : json,
+  );
+  const audio = streams.find((stream) => stream.codec_type === 'audio');
+  if (!audio) {
+    throw new Error('This file has no audio.');
+  }
+  const cover = streams.find((stream) => stream.disposition?.attached_pic);
+
+  const tags = new Map(
+    Object.entries({ ...format?.tags, ...audio.tags }).map(([key, value]) => [
+      key.toLowerCase(),
+      value,
+    ]),
+  );
+  const codec = audio.codec_name ?? '';
+  return {
+    codec,
+    sampleRate: Number(audio.sample_rate),
+    channels: audio.channels ?? 2,
+    bitDepth: LOSSLESS_CODECS.test(codec)
+      ? Number(audio.bits_per_raw_sample) || audio.bits_per_sample || 16
+      : null,
+    isFloat: /^pcm_f/.test(codec),
+    isOgg: format?.format_name === 'ogg',
+    coverIndex: cover?.index ?? null,
+    tags: {
+      title: tags.get('title') ?? '',
+      artist: tags.get('artist') ?? '',
+      album: tags.get('album') ?? '',
+      year: tags.get('date') ?? tags.get('year') ?? '',
+      track: tags.get('track') ?? '',
+      genre: tags.get('genre') ?? '',
+    },
   };
-
-  let pending = '';
-  for (const rawLine of text.split('\n')) {
-    if (!pending) {
-      if (rawLine.startsWith('[')) break;
-      if (rawLine.startsWith(';') || rawLine.startsWith('#')) continue;
-    }
-    const line = pending + rawLine;
-    // An odd number of trailing backslashes escapes the newline, so the value
-    // continues on the next line.
-    const trailingBackslashes = line.length - line.replace(/\\+$/, '').length;
-    if (trailingBackslashes % 2 === 1) {
-      pending = `${line.slice(0, -1)}\n`;
-      continue;
-    }
-    pending = '';
-
-    let key = '';
-    let value = '';
-    let inValue = false;
-    for (let i = 0; i < line.length; i++) {
-      let char = line[i];
-      if (char === '\\' && i + 1 < line.length) {
-        i++;
-        char = line[i];
-      } else if (char === '=' && !inValue) {
-        inValue = true;
-        continue;
-      }
-      if (inValue) value += char;
-      else key += char;
-    }
-    if (!inValue) continue;
-
-    switch (key.trim().toLowerCase()) {
-      case 'title':
-        metadata.title = value;
-        break;
-      case 'artist':
-        metadata.artist = value;
-        break;
-      case 'album':
-        metadata.album = value;
-        break;
-      case 'date':
-      case 'year':
-        metadata.year = value;
-        break;
-      case 'track':
-        metadata.track = value;
-        break;
-      case 'genre':
-        metadata.genre = value;
-        break;
-    }
-  }
-
-  return metadata;
 }
 
-export function readMetadata(
-  input: Uint8Array,
-  inputFilename: string,
-  onProgress?: ProgressCallback,
-): Promise<ID3Metadata> {
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName(
-      'meta_input',
-      getSafeExtension(inputFilename, 'bin'),
-    );
-    const outputName = createTempFileName('metadata', 'txt');
-    try {
-      await ff.writeFile(inputName, input);
-      await execWithProgress(
-        ff,
-        ['-i', inputName, '-f', 'ffmetadata', '-y', outputName],
-        onProgress,
-      );
-      const data = await ff.readFile(outputName);
-      const text =
-        data instanceof Uint8Array ? new TextDecoder().decode(data) : data;
-      return parseFFMetadata(text);
-    } finally {
-      await cleanupFiles(ff, [inputName, outputName]);
-    }
-  });
-}
-
-function metadataArgs(metadata: Partial<ID3Metadata>): string[] {
-  const fields: [keyof ID3Metadata, string][] = [
-    ['title', 'title'],
-    ['artist', 'artist'],
-    ['album', 'album'],
-    ['year', 'date'],
-    ['track', 'track'],
-    ['genre', 'genre'],
-  ];
-  const args: string[] = [];
-  for (const [field, tag] of fields) {
-    const value = metadata[field];
-    // An empty value removes the tag.
-    if (value !== undefined) {
-      args.push('-metadata', `${tag}=${value}`);
-      // Some files store the year as "year", which parseFFMetadata also reads.
-      if (field === 'year') args.push('-metadata', 'year=');
-    }
-  }
-  return args;
-}
-
-export function retagMp3(
-  input: Uint8Array,
-  metadata: ID3Metadata,
-  outputFilename?: string,
-  onProgress?: ProgressCallback,
-  cover?: Uint8Array,
-): Promise<ProcessResult> {
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName('retag_input', 'mp3');
-    const coverName = createTempFileName('retag_cover', 'img');
-    const outputName = createTempFileName('retag_output', 'mp3');
-    try {
-      await ff.writeFile(inputName, input);
-      const args = ['-i', inputName];
-      if (cover) {
-        await writeFileCopy(ff, coverName, cover);
-        args.push('-i', coverName);
-      }
-
-      args.push(
-        '-map',
-        '0:a',
-        '-c:a',
-        'copy',
-        '-id3v2_version',
-        '3',
-        // Keep tags the form doesn't show (album artist, lyrics, ...).
-        '-map_metadata',
-        '0',
-      );
-
-      if (cover) {
-        args.push(
-          '-map',
-          '1:v',
-          '-c:v',
-          'copy',
-          '-metadata:s:v',
-          'title=Album cover',
-          '-metadata:s:v',
-          'comment=Cover (front)',
-        );
-      }
-
-      args.push(...metadataArgs(metadata), '-y', outputName);
-
-      await execWithProgress(ff, args, onProgress);
-      return {
-        data: await readOutputFile(ff, outputName),
-        filename: outputFilename ?? 'output.mp3',
-        mime: 'audio/mpeg',
-      };
-    } finally {
-      await cleanupFiles(ff, [inputName, coverName, outputName]);
-    }
-  });
-}
-
-export type ConvertOptions = Partial<ID3Metadata>;
-
-export type OutputFormat = 'mp3' | 'ogg' | 'aac' | 'wav' | 'flac' | 'aiff';
+export type OutputFormat =
+  'mp3' | 'ogg' | 'opus' | 'aac' | 'wav' | 'flac' | 'aiff';
 export type TrimOutputFormat = OutputFormat | 'source';
 export type SampleRate = 44100 | 48000 | 96000;
 export type Channels = 1 | 2 | 'auto';
@@ -598,6 +436,7 @@ export interface GenericConvertOptions {
   bitrate: string | null; // e.g., "128k", "192k", "320k" (null = encoder default, ignored for lossless)
   sampleRate: SampleRate | null; // null = preserve original
   channels: Channels;
+  loudness: number | null; // target in LUFS (e.g., -14), null = keep volume
 }
 
 export interface TrimOptions {
@@ -608,93 +447,225 @@ export interface TrimOptions {
   removeSilence: boolean;
   silenceThreshold: number; // dB (e.g., -50)
   silenceDuration: number; // seconds (minimum silence duration to remove)
+  fadeIn: number; // seconds
+  fadeOut: number; // seconds
 }
 
-const FORMAT_CONFIG: Record<
+export interface MergeOptions {
+  format: OutputFormat;
+  bitrate: string;
+}
+
+export const FORMAT_CONFIG: Record<
   OutputFormat,
   {
+    label: string;
     codec: string;
     ext: string;
     mime: string;
     lossless: boolean;
     supportsCoverArt: boolean;
+    // Only combinations that are broadly supported in browsers.
+    sampleRates: SampleRate[];
   }
 > = {
   mp3: {
+    label: 'MP3',
     codec: 'libmp3lame',
     ext: 'mp3',
     mime: 'audio/mpeg',
     lossless: false,
     supportsCoverArt: true,
+    sampleRates: [44100, 48000],
   },
-  ogg: {
-    codec: 'libvorbis',
-    ext: 'ogg',
-    mime: 'audio/ogg',
-    lossless: false,
-    supportsCoverArt: true,
-  }, // Via METADATA_BLOCK_PICTURE
   aac: {
+    label: 'AAC (M4A)',
     codec: 'aac',
     ext: 'm4a',
     mime: 'audio/mp4',
     lossless: false,
     supportsCoverArt: true,
+    sampleRates: [44100, 48000, 96000],
+  },
+  opus: {
+    label: 'Opus',
+    codec: 'libopus',
+    ext: 'opus',
+    mime: 'audio/ogg',
+    lossless: false,
+    supportsCoverArt: true,
+    sampleRates: [48000],
+  },
+  ogg: {
+    label: 'OGG Vorbis',
+    codec: 'libvorbis',
+    ext: 'ogg',
+    mime: 'audio/ogg',
+    lossless: false,
+    supportsCoverArt: true,
+    sampleRates: [44100, 48000, 96000],
   },
   wav: {
+    label: 'WAV',
     codec: 'pcm_s16le',
     ext: 'wav',
     mime: 'audio/wav',
     lossless: true,
     supportsCoverArt: false,
-  }, // WAV has no metadata
+    sampleRates: [44100, 48000, 96000],
+  },
   flac: {
+    label: 'FLAC',
     codec: 'flac',
     ext: 'flac',
     mime: 'audio/flac',
     lossless: true,
     supportsCoverArt: true,
+    sampleRates: [44100, 48000, 96000],
   },
   aiff: {
+    label: 'AIFF',
     codec: 'pcm_s16be',
     ext: 'aiff',
     mime: 'audio/aiff',
     lossless: true,
     supportsCoverArt: true,
+    sampleRates: [44100, 48000, 96000],
   },
-};
-
-/**
- * Check if a format supports embedded cover art.
- * WAV: No metadata support at all.
- */
-export function formatSupportsCoverArt(format: OutputFormat): boolean {
-  return FORMAT_CONFIG[format]?.supportsCoverArt ?? false;
-}
-
-// Compatibility guardrails: avoid encoder/decoder failures by only allowing
-// sample rate and channel combinations that are broadly supported in browsers
-// for each output format.
-export const FORMAT_CAPABILITIES: Record<
-  OutputFormat,
-  { sampleRates: SampleRate[]; channels: Channels[] }
-> = {
-  mp3: { sampleRates: [44100, 48000], channels: [1, 2] },
-  ogg: { sampleRates: [44100, 48000, 96000], channels: [1, 2] },
-  aac: { sampleRates: [44100, 48000, 96000], channels: [1, 2] },
-  wav: { sampleRates: [44100, 48000, 96000], channels: [1, 2] },
-  flac: { sampleRates: [44100, 48000, 96000], channels: [1, 2] },
-  aiff: { sampleRates: [44100, 48000, 96000], channels: [1, 2] },
 };
 
 const VORBIS_Q_FOR_BITRATE: Record<string, number> = {
   '96k': 2.7,
   '128k': 4,
-  '160k': 4.8,
   '192k': 5.5,
   '256k': 6.5,
   '320k': 7.5,
 };
+
+const isOggFormat = (format: OutputFormat) =>
+  format === 'ogg' || format === 'opus';
+
+/** Pick a PCM codec that keeps the bit depth of the source. */
+function getAudioCodec(
+  format: OutputFormat,
+  source: Pick<AudioInfo, 'bitDepth' | 'isFloat'>,
+): string {
+  if (format !== 'wav' && format !== 'aiff') return FORMAT_CONFIG[format].codec;
+  const endian = format === 'wav' ? 'le' : 'be';
+  if (source.isFloat) return `pcm_f32${endian}`;
+  const bits = source.bitDepth ?? 16;
+  return `pcm_s${bits > 24 ? 32 : bits > 16 ? 24 : 16}${endian}`;
+}
+
+/** Codec and bitrate arguments. A null bitrate uses the encoder's default. */
+function encoderArgs(
+  format: OutputFormat,
+  source: Pick<AudioInfo, 'bitDepth' | 'isFloat' | 'channels'>,
+  bitrate: string | null,
+): string[] {
+  const args = ['-c:a', getAudioCodec(format, source)];
+  if (!FORMAT_CONFIG[format].lossless && bitrate) {
+    const kbps = Number.parseInt(bitrate, 10);
+    if (format === 'ogg') {
+      // Vorbis rejects some bitrate and channel combinations, so use its
+      // quality scale.
+      args.push('-qscale:a', String(VORBIS_Q_FOR_BITRATE[bitrate] ?? 4));
+    } else if (format === 'opus') {
+      // Opus allows at most 256 kbps per channel.
+      args.push('-b:a', `${Math.min(kbps, 256 * source.channels)}k`);
+    } else {
+      args.push('-b:a', `${kbps}k`);
+    }
+  }
+  // AIFF stores tags and cover art in an optional ID3v2 chunk.
+  if (format === 'aiff') args.push('-write_id3v2', '1');
+  return args;
+}
+
+/** Copy all tags of an input, including ones the app doesn't show. */
+function copyTagsArgs(source: AudioInfo, inputIndex = 0): string[] {
+  return [
+    '-map_metadata',
+    source.isOgg ? `${inputIndex}:s:a:0` : String(inputIndex),
+  ];
+}
+
+/**
+ * Embed a cover image. Ogg stores it as a tag, other formats as an extra
+ * stream. `streamSpecifier` is the image in FFmpeg's inputs, `path` a file with
+ * the same image.
+ */
+async function embedCoverArgs(
+  ff: FFmpeg,
+  format: OutputFormat,
+  streamSpecifier: string,
+  path: string,
+): Promise<string[]> {
+  if (!FORMAT_CONFIG[format].supportsCoverArt) return [];
+  if (isOggFormat(format)) {
+    const image = await ff.readFile(path);
+    if (!(image instanceof Uint8Array)) return [];
+    return [
+      '-metadata:s:a:0',
+      `METADATA_BLOCK_PICTURE=${buildMetadataBlockPicture(image, detectImageMimeType(image))}`,
+    ];
+  }
+  return [
+    '-map',
+    streamSpecifier,
+    '-c:v',
+    'copy',
+    '-disposition:v',
+    'attached_pic',
+    '-metadata:s:v',
+    'title=Album cover',
+    '-metadata:s:v',
+    'comment=Cover (front)',
+  ];
+}
+
+/** Keep the cover art of the first input, if it has one. */
+async function keepCoverArgs(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  format: OutputFormat,
+  inputPath: string,
+  source: AudioInfo,
+): Promise<string[]> {
+  if (source.coverIndex === null) return [];
+  return embedCoverArgs(
+    ff,
+    format,
+    `0:${source.coverIndex}`,
+    isOggFormat(format)
+      ? await extractCoverFile(ff, tempFile, inputPath, source.coverIndex)
+      : '',
+  );
+}
+
+async function extractCoverFile(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  inputPath: string,
+  coverIndex: number,
+): Promise<string> {
+  const path = tempFile('jpg');
+  await exec(ff, [
+    '-i',
+    inputPath,
+    '-map',
+    `0:${coverIndex}`,
+    '-c',
+    'copy',
+    '-frames:v',
+    '1',
+    '-update',
+    '1',
+    '-y',
+    path,
+  ]);
+  return path;
+}
 
 /**
  * Build a METADATA_BLOCK_PICTURE base64 string for OGG Vorbis cover art.
@@ -814,68 +785,380 @@ export function detectImageMimeType(data: Uint8Array): ImageMimeType {
   return 'image/jpeg';
 }
 
+export function addNoiseAndConcat(
+  input: Uint8Array,
+  inputFilename: string,
+  options: NoiseOptions,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const outputPath = tempFile('mp3');
+    const source = await probe(ff, tempFile, inputPath);
+
+    const noise = [
+      `anoisesrc=color=${options.noiseType}`,
+      `duration=${Math.max(1, options.durationSeconds)}`,
+      `amplitude=${options.noiseVolume}`,
+      `sample_rate=${source.sampleRate}`,
+    ].join(':');
+    // concat uses the format of its first input, so noise in front would
+    // otherwise turn the whole result into mono.
+    const noiseFilters = [
+      ...(options.noiseType === 'pink'
+        ? ['highpass=f=20', 'lowpass=f=4000']
+        : []),
+      `aformat=channel_layouts=${layoutName(source.channels)}`,
+    ].join(',');
+    const order = options.prependNoise ? '[n][0:a:0]' : '[0:a:0][n]';
+
+    const logs = await exec(
+      ff,
+      [
+        '-i',
+        inputPath,
+        '-f',
+        'lavfi',
+        '-i',
+        noise,
+        '-filter_complex',
+        `[1:a]${noiseFilters}[n];${order}concat=n=2:v=0:a=1[aout]`,
+        '-map',
+        '[aout]',
+        ...encoderArgs('mp3', source, options.bitrate),
+        ...copyTagsArgs(source),
+        ...(await keepCoverArgs(ff, tempFile, 'mp3', inputPath, source)),
+        '-id3v2_version',
+        '3',
+        '-y',
+        outputPath,
+      ],
+      onProgress,
+    );
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: `${getBaseName(inputFilename)}_noise.mp3`,
+      mime: FORMAT_CONFIG.mp3.mime,
+    };
+  });
+}
+
+export interface TagInfo {
+  tags: ID3Metadata;
+  cover: Uint8Array | null;
+}
+
+/** Read the tags and cover art of a file. */
+export function readTags(
+  input: Uint8Array,
+  inputFilename: string,
+  { signal }: JobOptions = {},
+): Promise<TagInfo> {
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const { tags, coverIndex } = await probe(ff, tempFile, inputPath);
+    if (coverIndex === null) return { tags, cover: null };
+    const cover = await ff.readFile(
+      await extractCoverFile(ff, tempFile, inputPath, coverIndex),
+    );
+    return { tags, cover: cover instanceof Uint8Array ? cover : null };
+  });
+}
+
+export async function extractCover(
+  input: Uint8Array,
+  inputFilename: string,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  const { cover } = await readTags(input, inputFilename, { signal });
+  if (!cover) {
+    throw new Error('No embedded cover art found.');
+  }
+  onProgress?.({ percent: 100 });
+  const mime = detectImageMimeType(cover);
+  return {
+    data: cover,
+    filename: `${getBaseName(inputFilename)}_cover.${IMAGE_EXTENSIONS[mime]}`,
+    mime,
+  };
+}
+
+/** Arguments that set or, for empty values, remove tags. */
+function setTagsArgs(
+  metadata: Partial<ID3Metadata>,
+  option = '-metadata',
+): string[] {
+  const fields: [keyof ID3Metadata, string][] = [
+    ['title', 'title'],
+    ['artist', 'artist'],
+    ['album', 'album'],
+    ['year', 'date'],
+    ['track', 'track'],
+    ['genre', 'genre'],
+  ];
+  const args: string[] = [];
+  for (const [field, tag] of fields) {
+    const value = metadata[field];
+    if (value !== undefined) {
+      args.push(option, `${tag}=${value}`);
+      // Some files store the year as "year", which probe() also reads.
+      if (field === 'year') args.push(option, 'year=');
+    }
+  }
+  return args;
+}
+
+/** File extensions the tag editor can write. */
+export const TAGGABLE_FORMATS: Record<string, OutputFormat> = {
+  mp3: 'mp3',
+  flac: 'flac',
+  m4a: 'aac',
+  ogg: 'ogg',
+  oga: 'ogg',
+  opus: 'opus',
+};
+
 /**
- * Try to extract cover art from input file using FFmpeg.
- * Returns null if no cover art is found.
+ * Change tags without re-encoding the audio. Tags the app doesn't show, such as
+ * album artist or lyrics, stay in the file. So does the cover art, unless
+ * `cover` replaces it.
  */
-async function tryExtractCoverArt(
-  ff: FFmpeg,
-  inputName: string,
-): Promise<Uint8Array | null> {
-  const coverName = createTempFileName('extracted_cover', 'jpg');
-  try {
-    // Exits with a non-zero code when the file has no cover art
-    const exitCode = await ff.exec([
-      '-i',
-      inputName,
-      '-an',
-      '-vcodec',
+export function retagAudio(
+  input: Uint8Array,
+  inputFilename: string,
+  metadata: Partial<ID3Metadata>,
+  cover: Uint8Array | null,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  const extension = getExtension(inputFilename);
+  const format = TAGGABLE_FORMATS[extension];
+  if (!format) {
+    return Promise.reject(
+      new Error(`Editing tags of ".${extension}" files is not supported.`),
+    );
+  }
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const outputPath = tempFile(extension);
+    const source = await probe(ff, tempFile, inputPath);
+
+    const args = ['-i', inputPath];
+    let coverArgs: string[];
+    if (cover) {
+      const coverPath = await writeInput(ff, tempFile, cover, 'cover.img');
+      // Ogg gets the image as a tag instead of a stream.
+      if (!isOggFormat(format)) args.push('-i', coverPath);
+      coverArgs = await embedCoverArgs(ff, format, '1:v', coverPath);
+    } else {
+      coverArgs = await keepCoverArgs(ff, tempFile, format, inputPath, source);
+    }
+
+    args.push(
+      '-map',
+      '0:a',
+      '-c:a',
       'copy',
+      ...coverArgs,
+      ...setTagsArgs(
+        metadata,
+        isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
+      ),
+    );
+    if (format === 'mp3') args.push('-id3v2_version', '3');
+    args.push('-y', outputPath);
+
+    const logs = await exec(ff, args, onProgress);
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: `${getBaseName(inputFilename)}_retagged.${extension}`,
+      mime: FORMAT_CONFIG[format].mime,
+    };
+  });
+}
+
+export function convertWavToMp3WithMetadata(
+  wavInput: Uint8Array,
+  tagSource: { data: Uint8Array; filename: string } | null,
+  metadata: Partial<ID3Metadata>,
+  outputFilename: string,
+  cover: Uint8Array | null,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const wavPath = await writeInput(ff, tempFile, wavInput, 'input.wav');
+    const outputPath = tempFile('mp3');
+    const args = ['-i', wavPath];
+
+    // Tags that the form doesn't show also come from the source file.
+    let tagsArgs: string[] = [];
+    let coverSpecifier: string | null = null;
+    if (tagSource) {
+      const sourcePath = await writeInput(
+        ff,
+        tempFile,
+        tagSource.data,
+        tagSource.filename,
+      );
+      const source = await probe(ff, tempFile, sourcePath);
+      args.push('-i', sourcePath);
+      tagsArgs = copyTagsArgs(source, 1);
+      if (source.coverIndex !== null) coverSpecifier = `1:${source.coverIndex}`;
+    }
+    if (cover) {
+      args.push('-i', await writeInput(ff, tempFile, cover, 'cover.img'));
+      coverSpecifier = `${tagSource ? 2 : 1}:v`;
+    }
+
+    args.push(
+      '-map',
+      '0:a:0',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '320k',
+      '-id3v2_version',
+      '3',
+      ...tagsArgs,
+      ...(coverSpecifier
+        ? await embedCoverArgs(ff, 'mp3', coverSpecifier, '')
+        : []),
+      ...setTagsArgs(metadata),
       '-y',
-      coverName,
-    ]);
-    if (exitCode !== 0) return null;
-    const data = await ff.readFile(coverName);
-    return data instanceof Uint8Array && data.length > 0 ? data : null;
-  } catch {
-    return null;
-  } finally {
-    await cleanupFiles(ff, [coverName]);
-  }
+      outputPath,
+    );
+
+    const logs = await exec(ff, args, onProgress);
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: outputFilename,
+      mime: FORMAT_CONFIG.mp3.mime,
+    };
+  });
 }
 
-function parseBitrateKbps(bitrate: string): string {
-  const match = /^(\d+)(k)$/i.exec(bitrate.trim());
-  if (!match) {
-    throw new Error(`Bitrate must look like "128k", got "${bitrate}"`);
-  }
-  return `${match[1]}k`.toLowerCase();
+const layoutName = (channels: number) => (channels === 1 ? 'mono' : 'stereo');
+
+/** loudnorm outputs 192 kHz, so go back to a rate the format can store. */
+function getOutputSampleRate(format: OutputFormat, sourceRate: number): number {
+  const { lossless, sampleRates } = FORMAT_CONFIG[format];
+  if (format === 'opus') return 48000;
+  return lossless ? sourceRate : Math.min(sourceRate, Math.max(...sampleRates));
 }
 
-function assertGenericConvertCompatibility(options: GenericConvertOptions) {
-  const caps = FORMAT_CAPABILITIES[options.format];
-  // Only validate sample rate if it's explicitly set (not null)
-  if (
-    options.sampleRate !== null &&
-    !caps.sampleRates.includes(options.sampleRate)
-  ) {
-    throw new Error(
-      `${options.format.toUpperCase()} supports sample rates ${caps.sampleRates.join(
-        ' / ',
-      )}. Please pick one of those values.`,
-    );
+/**
+ * Measure the loudness and return a filter that moves it to the target. The
+ * second pass only changes the volume, as long as the peaks don't clip. Returns
+ * null for silence, which has no loudness.
+ */
+async function getLoudnessFilter(
+  ff: FFmpeg,
+  inputPath: string,
+  preFilter: string,
+  target: number,
+  onProgress?: ProgressCallback,
+): Promise<string | null> {
+  const limits = `I=${target}:TP=-1`;
+  const logs = await exec(
+    ff,
+    [
+      '-i',
+      inputPath,
+      '-map',
+      '0:a:0',
+      '-af',
+      `${preFilter}loudnorm=${limits}:print_format=json`,
+      '-f',
+      'null',
+      '-',
+    ],
+    onProgress,
+  );
+  const json = logs.join('\n').match(/\{[^{}]*"input_i"[^{}]*\}/)?.[0];
+  if (!json) {
+    throw new Error(`Could not measure the loudness.${formatLogDetails(logs)}`);
   }
-  // Allow "auto" to pass through without forcing channel layout
-  if (
-    options.channels !== 'auto' &&
-    !caps.channels.includes(options.channels)
-  ) {
-    throw new Error(
-      `${options.format.toUpperCase()} supports channels ${caps.channels.join(
-        ' or ',
-      )}. Please pick a supported value.`,
+  const measured: Record<string, string> = JSON.parse(json);
+  const [loudness, peak, range, threshold, offset] = [
+    'input_i',
+    'input_tp',
+    'input_lra',
+    'input_thresh',
+    'target_offset',
+  ].map((key) => Number(measured[key]));
+  if (!Number.isFinite(loudness) || !Number.isFinite(peak)) return null;
+  return [
+    `loudnorm=${limits}`,
+    // Only changing the volume needs a target of at least the measured range.
+    `LRA=${Math.min(50, Math.max(7, Math.ceil(range ?? 7)))}`,
+    `measured_I=${Math.min(0, loudness ?? 0)}`,
+    `measured_TP=${peak}`,
+    `measured_LRA=${range}`,
+    `measured_thresh=${Math.min(0, threshold ?? 0)}`,
+    `offset=${offset}`,
+    'linear=true',
+  ].join(':');
+}
+
+export function convertAudio(
+  input: Uint8Array,
+  inputFilename: string,
+  options: GenericConvertOptions,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  const { format, loudness, channels } = options;
+  const config = FORMAT_CONFIG[format];
+
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const outputPath = tempFile(config.ext);
+    const source = await probe(ff, tempFile, inputPath);
+
+    const args = ['-i', inputPath, '-map', '0:a:0'];
+    let sampleRate: number | null = options.sampleRate;
+    if (loudness !== null) {
+      // Down- or upmixing changes the loudness, so do it before measuring.
+      const preFilter =
+        channels === 'auto'
+          ? ''
+          : `aformat=channel_layouts=${layoutName(channels)},`;
+      const filter = await getLoudnessFilter(
+        ff,
+        inputPath,
+        preFilter,
+        loudness,
+        ({ percent }) => onProgress?.({ percent: Math.round(percent / 2) }),
+      );
+      if (filter) {
+        args.push('-af', preFilter + filter);
+        sampleRate ??= getOutputSampleRate(format, source.sampleRate);
+      }
+    }
+    if (sampleRate !== null) args.push('-ar', String(sampleRate));
+    if (channels !== 'auto') args.push('-ac', String(channels));
+
+    args.push(
+      ...encoderArgs(
+        format,
+        channels === 'auto' ? source : { ...source, channels },
+        options.bitrate,
+      ),
+      ...copyTagsArgs(source),
+      ...(await keepCoverArgs(ff, tempFile, format, inputPath, source)),
+      '-y',
+      outputPath,
     );
-  }
+
+    const logs = await exec(ff, args, ({ percent }) =>
+      onProgress?.({
+        percent: loudness === null ? percent : 50 + Math.round(percent / 2),
+      }),
+    );
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: `${getBaseName(inputFilename)}.${config.ext}`,
+      mime: config.mime,
+    };
+  });
 }
 
 const INPUT_EXT_TO_OUTPUT_FORMAT: Record<string, OutputFormat> = {
@@ -883,6 +1166,7 @@ const INPUT_EXT_TO_OUTPUT_FORMAT: Record<string, OutputFormat> = {
   mpeg: 'mp3',
   ogg: 'ogg',
   oga: 'ogg',
+  opus: 'opus',
   aac: 'aac',
   m4a: 'aac',
   wav: 'wav',
@@ -892,330 +1176,169 @@ const INPUT_EXT_TO_OUTPUT_FORMAT: Record<string, OutputFormat> = {
   aif: 'aiff',
 };
 
-export function convertAudio(
-  input: Uint8Array,
-  inputFilename: string,
-  options: GenericConvertOptions,
-  outputBaseName?: string,
-  onProgress?: ProgressCallback,
-): Promise<ProcessResult> {
-  assertGenericConvertCompatibility(options);
-  const normalizedBitrate = options.bitrate
-    ? parseBitrateKbps(options.bitrate)
-    : null;
-  const config = FORMAT_CONFIG[options.format];
-  const baseName = outputBaseName ?? inputFilename.replace(/\.[^.]+$/, '');
-
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName(
-      'convert_input',
-      getSafeExtension(inputFilename, 'bin'),
-    );
-    const outputName = createTempFileName('convert_output', config.ext);
-    try {
-      await ff.writeFile(inputName, input);
-
-      // For OGG, try to extract cover art first to embed via METADATA_BLOCK_PICTURE
-      let oggCoverArtBase64: string | null = null;
-      if (options.format === 'ogg') {
-        const coverData = await tryExtractCoverArt(ff, inputName);
-        if (coverData) {
-          const mimeType = detectImageMimeType(coverData);
-          oggCoverArtBase64 = buildMetadataBlockPicture(coverData, mimeType);
-        }
-      }
-
-      const args = ['-i', inputName];
-
-      // Map audio stream
-      args.push('-map', '0:a:0');
-
-      // Cover art handling
-      // OGG uses METADATA_BLOCK_PICTURE (handled separately), not video stream mapping
-      if (config.supportsCoverArt && options.format !== 'ogg') {
-        // Map video stream (cover art) if present - the "?" makes it optional
-        args.push('-map', '0:v?');
-        args.push('-c:v', 'copy');
-        args.push('-disposition:v', 'attached_pic');
-        // Copy metadata from source
-        args.push('-map_metadata', '0');
-      } else if (options.format === 'ogg') {
-        // OGG: strip video stream but copy metadata, we'll add cover via METADATA_BLOCK_PICTURE
-        args.push('-vn');
-        args.push('-map_metadata', '0');
-      } else {
-        // Strip video for formats that don't support cover art (WAV)
-        args.push('-vn');
-      }
-
-      args.push('-c:a', config.codec);
-
-      // Only set sample rate if explicitly provided (null = preserve original)
-      if (options.sampleRate !== null) {
-        args.push('-ar', String(options.sampleRate));
-      }
-
-      // Only set channel count when explicitly requested; "auto" preserves source layout.
-      if (options.channels !== 'auto') {
-        args.push('-ac', String(options.channels));
-      }
-
-      // Vorbis: prefer quality scale for stability across mono/stereo and bitrates
-      if (options.format === 'ogg') {
-        if (normalizedBitrate) {
-          const quality = VORBIS_Q_FOR_BITRATE[normalizedBitrate] ?? 4;
-          args.push('-qscale:a', String(quality));
-        }
-        // If bitrate is null, FFmpeg will use default quality
-
-        // Add cover art via METADATA_BLOCK_PICTURE Vorbis comment
-        if (oggCoverArtBase64) {
-          args.push('-metadata', `METADATA_BLOCK_PICTURE=${oggCoverArtBase64}`);
-        }
-      } else if (!config.lossless && normalizedBitrate) {
-        // Lossy formats: set explicit bitrate only if provided
-        args.push('-b:a', normalizedBitrate);
-      }
-      // If bitrate is null, FFmpeg will use the encoder's default bitrate
-
-      // AIFF: enable ID3v2 tags to store cover art
-      if (options.format === 'aiff') {
-        args.push('-write_id3v2', '1');
-      }
-
-      args.push('-y', outputName);
-
-      const logs = await execWithProgress(ff, args, onProgress);
-      const data = await readOutputFile(ff, outputName);
-      if (data.length === 0) {
-        throw new Error(
-          `FFmpeg produced an empty ${options.format.toUpperCase()} file. Try 44.1/48 kHz and a standard bitrate.${formatLogDetails(logs)}`,
-        );
-      }
-      return {
-        data,
-        filename: `${baseName}.${config.ext}`,
-        mime: config.mime,
-      };
-    } finally {
-      await cleanupFiles(ff, [inputName, outputName]);
-    }
-  });
-}
-
-export function convertWavToMp3WithMetadata(
-  wavInput: Uint8Array,
-  mp3Source: Uint8Array | undefined,
-  options: ConvertOptions = {},
-  outputFilename?: string,
-  onProgress?: ProgressCallback,
-  cover?: Uint8Array,
-): Promise<ProcessResult> {
-  return withFFmpeg(async (ff) => {
-    const wavName = createTempFileName('retag_wav_input', 'wav');
-    const mp3Name = createTempFileName('retag_wav_source', 'mp3');
-    const coverName = createTempFileName('retag_wav_cover', 'img');
-    const outputName = createTempFileName('retag_wav_output', 'mp3');
-    try {
-      await ff.writeFile(wavName, wavInput);
-
-      // Build ffmpeg arguments based on available inputs
-      const args: string[] = ['-i', wavName];
-
-      if (mp3Source) {
-        await ff.writeFile(mp3Name, mp3Source);
-        args.push('-i', mp3Name);
-      }
-
-      // Track which input index the cover is at (for -map)
-      const coverInputIndex = mp3Source ? 2 : 1;
-      if (cover) {
-        await writeFileCopy(ff, coverName, cover);
-        args.push('-i', coverName);
-      }
-
-      args.push(
-        '-map',
-        '0:a',
-        '-c:a',
-        'libmp3lame',
-        '-b:a',
-        '320k',
-        '-id3v2_version',
-        '3',
-      );
-
-      // Copy metadata from MP3 source if provided
-      if (mp3Source) {
-        args.push('-map_metadata', '1');
-      }
-
-      if (cover) {
-        // Use the provided cover image
-        args.push(
-          '-map',
-          `${coverInputIndex}:v`,
-          '-c:v',
-          'copy',
-          '-metadata:s:v',
-          'title=Album cover',
-          '-metadata:s:v',
-          'comment=Cover (front)',
-        );
-      } else if (mp3Source) {
-        // Use cover from MP3 source if available, without re-encoding it
-        args.push('-map', '1:v?', '-c:v', 'copy');
-      }
-
-      args.push(...metadataArgs(options), '-y', outputName);
-
-      await execWithProgress(ff, args, onProgress);
-      return {
-        data: await readOutputFile(ff, outputName),
-        filename: outputFilename ?? 'output.mp3',
-        mime: 'audio/mpeg',
-      };
-    } finally {
-      await cleanupFiles(ff, [wavName, mp3Name, coverName, outputName]);
-    }
-  });
-}
-
 const PASSTHROUGH_EXT_ALIASES: Record<string, string> = {
   wave: 'wav',
   mpeg: 'mp3',
 };
 
+function getTrimFilters(options: TrimOptions, duration: number): string[] {
+  const filters: string[] = [];
+  if (options.removeSilence) {
+    // stop_periods=-1 removes every silent part, not only the first one.
+    const threshold = 10 ** (options.silenceThreshold / 20); // dB to amplitude
+    filters.push(
+      `silenceremove=stop_periods=-1:stop_duration=${options.silenceDuration}:stop_threshold=${threshold}`,
+    );
+  }
+  if (options.fadeIn > 0) {
+    filters.push(`afade=t=in:d=${Math.min(options.fadeIn, duration)}`);
+  }
+  if (options.fadeOut > 0) {
+    const length = Math.min(options.fadeOut, duration);
+    filters.push(
+      options.removeSilence
+        ? // The new end is unknown, so fade in the reversed audio.
+          `areverse,afade=t=in:d=${length},areverse`
+        : `afade=t=out:st=${duration - length}:d=${length}`,
+    );
+  }
+  return filters;
+}
+
+/** Whether trimming keeps the original audio data instead of encoding it. */
+export function isTrimPassthrough(options: TrimOptions): boolean {
+  return (
+    options.format === 'source' &&
+    !options.removeSilence &&
+    options.fadeIn <= 0 &&
+    options.fadeOut <= 0
+  );
+}
+
 export function trimAudio(
   input: Uint8Array,
   inputFilename: string,
   options: TrimOptions,
-  outputBaseName?: string,
-  onProgress?: ProgressCallback,
+  { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
   const duration = options.endTime - options.startTime;
   if (duration <= 0) {
     return Promise.reject(new Error('Trim end time must be after start time.'));
   }
 
-  const inputExt = getSafeExtension(inputFilename, 'bin');
-  const sourceFormat = INPUT_EXT_TO_OUTPUT_FORMAT[inputExt];
-  const isPassthrough = options.format === 'source' && !options.removeSilence;
-  const targetFormat =
-    options.format === 'source' ? sourceFormat : options.format;
+  const inputExt = getExtension(inputFilename);
+  const format =
+    options.format === 'source'
+      ? INPUT_EXT_TO_OUTPUT_FORMAT[inputExt]
+      : options.format;
+  // A copied FLAC stream would still claim the original length in its header.
+  // Encoding it again is lossless.
+  const isPassthrough = isTrimPassthrough(options) && format !== 'flac';
   // Stream copy works for any container; re-encoding needs a known format.
-  if (!isPassthrough && !targetFormat) {
+  if (!isPassthrough && !format) {
     return Promise.reject(
       new Error(
-        `Removing silence while keeping the original format is not supported for ".${inputExt}" files. Pick an output format instead.`,
+        `Fading or removing silence while keeping the original format is not supported for ".${inputExt}" files. Pick an output format instead.`,
       ),
     );
   }
-  const config = targetFormat ? FORMAT_CONFIG[targetFormat] : null;
-  const baseName = outputBaseName ?? inputFilename.replace(/\.[^.]+$/, '');
+  const config = format ? FORMAT_CONFIG[format] : null;
   // Use an extension FFmpeg maps to the right muxer (".wave" isn't one).
   const outputExt =
     isPassthrough || !config
       ? (PASSTHROUGH_EXT_ALIASES[inputExt] ?? inputExt)
       : config.ext;
 
-  return withFFmpeg(async (ff) => {
-    const inputName = createTempFileName('trim_input', inputExt);
-    const outputName = createTempFileName('trim_output', outputExt);
-    try {
-      await ff.writeFile(inputName, input);
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const outputPath = tempFile(outputExt);
+    const source = await probe(ff, tempFile, inputPath);
 
-      // For OGG, try to extract cover art first to embed via METADATA_BLOCK_PICTURE
-      let oggCoverArtBase64: string | null = null;
-      if (targetFormat === 'ogg' && options.format !== 'source') {
-        const coverData = await tryExtractCoverArt(ff, inputName);
-        if (coverData) {
-          const mimeType = detectImageMimeType(coverData);
-          oggCoverArtBase64 = buildMetadataBlockPicture(coverData, mimeType);
-        }
-      }
-
-      // Seek and limit the input, so filters such as silence removal only
-      // ever see the selected range.
-      const args: string[] = [
-        '-ss',
-        String(options.startTime),
-        '-t',
-        String(duration),
-        '-i',
-        inputName,
-      ];
-
-      if (isPassthrough || !config) {
-        // Copy the original audio (and attachments like cover art) without re-encoding
-        args.push('-map_metadata', '0');
-        args.push('-map', '0:a:0');
-        args.push('-map', '0:v?');
-        args.push('-c', 'copy');
-      } else {
-        // Silence removal filter if enabled
-        if (options.removeSilence) {
-          // silenceremove filter:
-          // - stop_periods=-1: remove all silence periods
-          // - stop_threshold: amplitude threshold in dB
-          // - stop_duration: minimum duration of silence to remove
-          const threshold = 10 ** (options.silenceThreshold / 20); // Convert dB to amplitude
-          args.push(
-            '-af',
-            `silenceremove=stop_periods=-1:stop_duration=${options.silenceDuration}:stop_threshold=${threshold}`,
-          );
-        }
-
-        // Output codec settings
-        args.push('-map', '0:a:0');
-        args.push('-map_metadata', '0');
-
-        // Cover art handling
-        // OGG uses METADATA_BLOCK_PICTURE (handled separately), not video stream mapping
-        if (config.supportsCoverArt && targetFormat !== 'ogg') {
-          // Map video stream (cover art) if present - the "?" makes it optional
-          args.push('-map', '0:v?');
-          args.push('-c:v', 'copy');
-          args.push('-disposition:v', 'attached_pic');
-        } else {
-          // Strip video for OGG (uses METADATA_BLOCK_PICTURE) and WAV (no cover support)
-          args.push('-vn');
-        }
-
-        args.push('-c:a', config.codec);
-
-        // Bitrate for lossy formats (also when re-encoding the original format)
-        if (!config.lossless) {
-          args.push('-b:a', options.bitrate);
-        }
-
-        // OGG: add cover art via METADATA_BLOCK_PICTURE Vorbis comment
-        if (oggCoverArtBase64) {
-          args.push('-metadata', `METADATA_BLOCK_PICTURE=${oggCoverArtBase64}`);
-        }
-
-        // AIFF: enable ID3v2 tags to store cover art
-        if (targetFormat === 'aiff') {
-          args.push('-write_id3v2', '1');
-        }
-      }
-
-      args.push('-y', outputName);
-
-      const logs = await execWithProgress(ff, args, onProgress);
-      const data = await readOutputFile(ff, outputName);
-      if (data.length === 0) {
-        throw new Error(
-          `FFmpeg produced an empty trimmed file.${formatLogDetails(logs)}`,
-        );
-      }
-      return {
-        data,
-        filename: `${baseName}_trimmed.${outputExt}`,
-        mime: config?.mime ?? 'application/octet-stream',
-      };
-    } finally {
-      await cleanupFiles(ff, [inputName, outputName]);
+    // Seek and limit the input, so filters such as silence removal only
+    // ever see the selected range.
+    const args = [
+      '-ss',
+      String(options.startTime),
+      '-t',
+      String(duration),
+      '-i',
+      inputPath,
+      '-map',
+      '0:a:0',
+      ...copyTagsArgs(source),
+    ];
+    if (isPassthrough || !format) {
+      args.push('-c:a', 'copy');
+    } else {
+      const filters = getTrimFilters(options, duration);
+      if (filters.length > 0) args.push('-af', filters.join(','));
+      args.push(...encoderArgs(format, source, options.bitrate));
     }
+    if (format) {
+      args.push(
+        ...(await keepCoverArgs(ff, tempFile, format, inputPath, source)),
+      );
+    }
+    args.push('-y', outputPath);
+
+    const logs = await exec(ff, args, onProgress);
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: `${getBaseName(inputFilename)}_trimmed.${outputExt}`,
+      mime: config?.mime ?? 'application/octet-stream',
+    };
+  });
+}
+
+/** Join files in the given order. Tags are dropped, as they describe one track. */
+export function mergeAudio(
+  inputs: { data: Uint8Array; filename: string }[],
+  options: MergeOptions,
+  { onProgress, signal }: JobOptions = {},
+): Promise<ProcessResult> {
+  const config = FORMAT_CONFIG[options.format];
+
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const outputPath = tempFile(config.ext);
+    const args: string[] = [];
+    const sources: AudioInfo[] = [];
+    for (const { data, filename } of inputs) {
+      const path = await writeInput(ff, tempFile, data, filename);
+      sources.push(await probe(ff, tempFile, path));
+      args.push('-i', path);
+    }
+
+    // concat needs the same format everywhere, so use the best one.
+    const merged = {
+      sampleRate: Math.max(...sources.map((source) => source.sampleRate)),
+      channels: sources.some((source) => source.channels > 1) ? 2 : 1,
+      bitDepth: Math.max(...sources.map((source) => source.bitDepth ?? 16)),
+      isFloat: sources.some((source) => source.isFloat),
+    };
+    const filters = sources.map(
+      (_, i) =>
+        `[${i}:a:0]aformat=sample_rates=${merged.sampleRate}:channel_layouts=${layoutName(merged.channels)}[a${i}]`,
+    );
+    const labels = sources.map((_, i) => `[a${i}]`).join('');
+    args.push(
+      '-filter_complex',
+      `${filters.join(';')};${labels}concat=n=${sources.length}:v=0:a=1[aout]`,
+      '-map',
+      '[aout]',
+      '-map_metadata',
+      '-1',
+      '-map_chapters',
+      '-1',
+      ...encoderArgs(options.format, merged, options.bitrate),
+      '-y',
+      outputPath,
+    );
+
+    const logs = await exec(ff, args, onProgress);
+    return {
+      data: await readOutput(ff, outputPath, logs),
+      filename: `merged.${config.ext}`,
+      mime: config.mime,
+    };
   });
 }

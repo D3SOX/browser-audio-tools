@@ -4,11 +4,13 @@ Client-side audio utilities built with Bun, Astro, and React. All processing run
 
 ## Features
 
+- Convert audio formats, with optional loudness normalization
+- Trim audio with optional fades and silence removal
+- Merge several files into one
+- Edit tags and cover art of MP3, FLAC, M4A, OGG, and Opus files, one by one or as an album
+- Retag WAV into MP3
 - Add noise + concat
 - Extract embedded cover art
-- Retag WAV into MP3 / edit MP3 tags
-- Convert audio formats
-- Trim audio with optional silence removal
 - Generate waveform PNGs
 - Batch processing with ZIP output
 - Installable as an app that works offline
@@ -25,6 +27,8 @@ bun run dev
 # 3) Build static assets
 bun run build
 ```
+
+`bun test` needs `ffmpeg` and `ffprobe` on your `PATH`.
 
 ## License
 

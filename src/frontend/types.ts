@@ -1,13 +1,19 @@
-import type { OutputFormat } from './api';
-import type { SelectGroup } from './components/Select';
+import type { ID3Metadata } from './api';
 
 export type Operation =
-  'noise' | 'cover' | 'retag-wav' | 'convert' | 'retag' | 'trim' | 'visualize';
+  | 'convert'
+  | 'trim'
+  | 'merge'
+  | 'retag'
+  | 'retag-wav'
+  | 'noise'
+  | 'visualize'
+  | 'cover';
 
 export type Theme = 'light' | 'dark' | 'system';
 
-export type MetadataField =
-  'title' | 'artist' | 'album' | 'year' | 'track' | 'genre' | 'cover';
+export type TagField = keyof ID3Metadata;
+export type MetadataField = TagField | 'cover';
 
 export const FIELD_LABELS: Record<MetadataField, string> = {
   title: 'Title',
@@ -19,29 +25,25 @@ export const FIELD_LABELS: Record<MetadataField, string> = {
   cover: 'Cover Art',
 };
 
-export const BITRATE_OPTIONS = ['96k', '128k', '192k', '256k', '320k'] as const;
-export type Bitrate = (typeof BITRATE_OPTIONS)[number];
-
-export const BITRATE_SELECT_OPTIONS = BITRATE_OPTIONS.map((bitrate) => ({
-  value: bitrate as string,
-  label: `${bitrate.replace('k', '')} kbps`,
-}));
-
-export const FORMAT_SELECT_GROUPS: SelectGroup<OutputFormat>[] = [
-  {
-    label: 'Lossy',
-    options: [
-      { value: 'mp3', label: 'MP3' },
-      { value: 'ogg', label: 'OGG Vorbis' },
-      { value: 'aac', label: 'AAC (M4A)' },
-    ],
-  },
-  {
-    label: 'Lossless',
-    options: [
-      { value: 'wav', label: 'WAV' },
-      { value: 'flac', label: 'FLAC' },
-      { value: 'aiff', label: 'AIFF' },
-    ],
-  },
+export const TAG_FIELDS: TagField[] = [
+  'title',
+  'artist',
+  'album',
+  'year',
+  'track',
+  'genre',
 ];
+
+export const EMPTY_TAGS: ID3Metadata = {
+  title: '',
+  artist: '',
+  album: '',
+  year: '',
+  track: '',
+  genre: '',
+};
+
+/** Every tool resets by being mounted again, which the app does in onReset. */
+export type ToolProps = {
+  onReset: () => void;
+};

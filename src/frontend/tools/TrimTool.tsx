@@ -1,24 +1,44 @@
-import type { ChangeEvent, DragEvent, KeyboardEvent } from 'react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
-import type { OutputFormat, TrimOptions } from '../api';
-import { formatSupportsCoverArt } from '../api';
-import { BITRATE_SELECT_OPTIONS, FORMAT_SELECT_GROUPS } from '../types';
-import { formatSize } from '../utils/formatSize';
-import { Checkbox } from './Checkbox';
-import { Select } from './Select';
+import {
+  FORMAT_CONFIG,
+  isTrimPassthrough,
+  type TrimOptions,
+  trimAudio,
+} from '../api';
+import { ActionsSection } from '../components/ActionsSection';
+import { Checkbox } from '../components/Checkbox';
+import {
+  BitrateSelect,
+  CoverArtWarning,
+  FormatSelect,
+} from '../components/EncodingSelects';
+import { FileDropzone } from '../components/FileDropzone';
+import { Section } from '../components/Section';
+import { Select } from '../components/Select';
+import { useJob } from '../hooks/useJob';
+import type { ToolProps } from '../types';
+import { loadWaveform } from '../utils/loadWaveform';
+import { splitFilename } from '../utils/splitFilename';
 
-type TrimSectionProps = {
-  file: File | null;
-  dragOver: boolean;
-  options: TrimOptions;
-  isLosslessFormat: boolean;
-  onDrop: (e: DragEvent) => void;
-  onDragOver: (e: DragEvent) => void;
-  onDragLeave: (e: DragEvent) => void;
-  onFileChange: (file: File | null) => void;
-  onOptionsChange: (options: TrimOptions) => void;
+const DEFAULT_OPTIONS: TrimOptions = {
+  startTime: 0,
+  endTime: 0,
+  format: 'source',
+  bitrate: '320k',
+  removeSilence: false,
+  silenceThreshold: -50,
+  silenceDuration: 0.5,
+  fadeIn: 0,
+  fadeOut: 0,
 };
 
 function formatTime(seconds: number): string {
@@ -58,26 +78,18 @@ function parseTime(str: string): number | null {
   return null;
 }
 
-export function TrimSection({
-  file,
-  dragOver,
-  options,
-  isLosslessFormat,
-  onDrop,
-  onDragOver,
-  onDragLeave,
-  onFileChange,
-  onOptionsChange,
-}: TrimSectionProps) {
-  const fileInputId = useId();
+export function TrimTool({ onReset }: ToolProps) {
+  const [file, setFile] = useState<File | null>(null);
+  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const job = useJob();
   const trimStartId = useId();
   const trimEndId = useId();
+  const fadeInId = useId();
+  const fadeOutId = useId();
   const volumeId = useId();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const waveformRef = useRef<HTMLDivElement>(null);
   const wavesurferRef = useRef<WaveSurfer | null>(null);
   const regionsRef = useRef<InstanceType<typeof RegionsPlugin> | null>(null);
-  const optionsRef = useRef(options);
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -87,48 +99,20 @@ export function TrimSection({
   const [endTimeInput, setEndTimeInput] = useState('0:00.00');
   const [volume, setVolume] = useState(1.0);
 
-  // Keep options ref in sync
-  useEffect(() => {
-    optionsRef.current = options;
-  }, [options]);
-
   // Update WaveSurfer volume when volume state changes
   useEffect(() => {
     wavesurferRef.current?.setVolume(volume);
   }, [volume]);
 
-  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    onFileChange(e.target.files?.[0] ?? null);
-  };
-  const openFileDialog = () => fileInputRef.current?.click();
-  const handleKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    action: () => void,
-  ) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      action();
-    }
-  };
-
-  const updateOption = useCallback(
-    <K extends keyof TrimOptions>(key: K, value: TrimOptions[K]) => {
-      onOptionsChange({ ...options, [key]: value });
-    },
-    [options, onOptionsChange],
+  const updateOptions = useCallback(
+    (update: Partial<TrimOptions>) =>
+      setOptions((prev) => ({ ...prev, ...update })),
+    [],
   );
 
   // Initialize WaveSurfer when file changes
   useEffect(() => {
-    if (!file || !waveformRef.current) {
-      // Cleanup if no file
-      if (wavesurferRef.current) {
-        wavesurferRef.current.destroy();
-        wavesurferRef.current = null;
-        regionsRef.current = null;
-      }
-      return;
-    }
+    if (!file || !waveformRef.current) return;
 
     setIsLoading(true);
     setLoadError(null);
@@ -154,21 +138,6 @@ export function TrimSection({
 
     wavesurferRef.current = ws;
 
-    // Load the file
-    const url = URL.createObjectURL(file);
-    const handleLoadError = (error: unknown) => {
-      // Errors after destroy() (switching files) are expected
-      if (wavesurferRef.current !== ws) return;
-      console.error('Failed to load waveform:', error);
-      setIsLoading(false);
-      setLoadError(
-        "Could not load this file. It may be damaged or in a format your browser can't play.",
-      );
-    };
-    // Media errors (e.g. unsupported files) only emit "error"; load() never settles.
-    ws.on('error', handleLoadError);
-    ws.load(url).catch(handleLoadError);
-
     ws.on('ready', () => {
       setIsLoading(false);
       const dur = ws.getDuration();
@@ -184,22 +153,13 @@ export function TrimSection({
         content: createRegionContent(),
       });
 
-      // Update options with full duration
-      onOptionsChange({
-        ...optionsRef.current,
-        startTime: 0,
-        endTime: dur,
-      });
+      updateOptions({ startTime: 0, endTime: dur });
       setStartTimeInput(formatTime(0));
       setEndTimeInput(formatTime(dur));
 
       // Listen to region updates
       region.on('update-end', () => {
-        onOptionsChange({
-          ...optionsRef.current,
-          startTime: region.start,
-          endTime: region.end,
-        });
+        updateOptions({ startTime: region.start, endTime: region.end });
         setStartTimeInput(formatTime(region.start));
         setEndTimeInput(formatTime(region.end));
       });
@@ -213,13 +173,18 @@ export function TrimSection({
     ws.on('pause', () => setIsPlaying(false));
     ws.on('finish', () => setIsPlaying(false));
 
+    const stopLoading = loadWaveform(ws, file, (message) => {
+      setIsLoading(false);
+      setLoadError(message);
+    });
+
     return () => {
-      URL.revokeObjectURL(url);
+      stopLoading();
       ws.destroy();
       wavesurferRef.current = null;
       regionsRef.current = null;
     };
-  }, [file, onOptionsChange]);
+  }, [file, updateOptions]);
 
   // Update region when time inputs change programmatically
   const updateRegion = useCallback((start: number, end: number) => {
@@ -235,7 +200,7 @@ export function TrimSection({
     setStartTimeInput(value);
     const parsed = parseTime(value);
     if (parsed !== null && parsed >= 0 && parsed < options.endTime) {
-      updateOption('startTime', parsed);
+      updateOptions({ startTime: parsed });
       updateRegion(parsed, options.endTime);
     }
   };
@@ -245,7 +210,7 @@ export function TrimSection({
     setEndTimeInput(value);
     const parsed = parseTime(value);
     if (parsed !== null && parsed > options.startTime && parsed <= duration) {
-      updateOption('endTime', parsed);
+      updateOptions({ endTime: parsed });
       updateRegion(options.startTime, parsed);
     }
   };
@@ -268,7 +233,7 @@ export function TrimSection({
   };
 
   const selectAll = () => {
-    onOptionsChange({ ...options, startTime: 0, endTime: duration });
+    updateOptions({ startTime: 0, endTime: duration });
     setStartTimeInput(formatTime(0));
     setEndTimeInput(formatTime(duration));
     updateRegion(0, duration);
@@ -276,88 +241,47 @@ export function TrimSection({
 
   const selectionDuration = options.endTime - options.startTime;
 
+  const isPassthrough = isTrimPassthrough(options);
+  const isLossless =
+    options.format !== 'source' && FORMAT_CONFIG[options.format].lossless;
+
+  const submit = () => {
+    if (!file) {
+      job.showError('Please choose an audio file to trim.');
+      return;
+    }
+    if (options.startTime >= options.endTime) {
+      job.showError('Start time must be before end time.');
+      return;
+    }
+    job.run(async (batchJob) => {
+      const result = await trimAudio(file, options, batchJob);
+      const format = splitFilename(result.filename).extension.toUpperCase();
+      const silenceInfo = options.removeSilence ? ' with silence removed' : '';
+      return {
+        result,
+        status: `Trimmed to ${selectionDuration.toFixed(2)}s${silenceInfo} (${format}). Ready to download.`,
+      };
+    });
+  };
+
   return (
     <>
-      <section className="section">
-        <h2 className="section-title">
-          <span className="step-number">2</span>
-          Choose audio file
-        </h2>
-        <button
-          className={`file-dropzone ${dragOver ? 'drag-over' : ''} ${file ? 'has-file' : ''}`}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          type="button"
-          aria-label="Select audio to trim"
-          onClick={openFileDialog}
-          onKeyDown={(event) => handleKeyDown(event, openFileDialog)}
-        >
-          <input
-            type="file"
-            accept="audio/*,.wav,.flac,.aiff,.aif,.mp3,.ogg,.m4a"
-            onChange={handleFileInputChange}
-            className="file-input-hidden"
-            id={fileInputId}
-            ref={fileInputRef}
-          />
-          <div className="file-dropzone-label">
-            <div className="file-icon">
-              {file ? (
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
-                >
-                  <title>File selected</title>
-                  <path d="M9 12l2 2 4-4" />
-                  <circle cx="12" cy="12" r="10" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
-                >
-                  <title>Select audio</title>
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="17,8 12,3 7,8" />
-                  <line x1="12" y1="3" x2="12" y2="15" />
-                </svg>
-              )}
-            </div>
-            <div className="file-text">
-              {file ? (
-                <>
-                  <span className="file-name">{file.name}</span>
-                  <span className="file-size">{formatSize(file.size)}</span>
-                </>
-              ) : (
-                <>
-                  <span className="file-cta">
-                    Click to browse or drag & drop
-                  </span>
-                  <span className="file-hint">
-                    Supports WAV, FLAC, AIFF, MP3, OGG, AAC (m4a), and more.
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </button>
-      </section>
+      <Section title="Choose audio file">
+        <FileDropzone
+          label="Select audio to trim"
+          files={file ? [file] : []}
+          onFiles={([nextFile]) => {
+            setFile(nextFile ?? null);
+            setOptions(DEFAULT_OPTIONS);
+            job.clear();
+          }}
+          onReject={job.showError}
+        />
+      </Section>
 
       {file && (
-        <section className="section">
-          <h2 className="section-title">
-            <span className="step-number">3</span>
-            Select trim region
-          </h2>
-
+        <Section title="Select trim region">
           <div className="waveform-container">
             {isLoading && (
               <div className="waveform-loading">
@@ -472,78 +396,70 @@ export function TrimSection({
               <span>{formatTime(duration)}</span>
             </div>
           </div>
-        </section>
+        </Section>
       )}
 
       {file && (
-        <section className="section">
-          <h2 className="section-title">
-            <span className="step-number">4</span>
-            Output options
-          </h2>
-
+        <Section title="Output options">
           <div className="options-grid">
-            <Select
-              label="Output format"
+            <FormatSelect
               value={options.format}
-              groups={[
-                {
-                  label: 'Original',
-                  options: [
-                    { value: 'source', label: 'Keep original (no re-encode)' },
-                  ],
-                },
-                ...FORMAT_SELECT_GROUPS,
-              ]}
-              onChange={(value) => updateOption('format', value)}
+              onChange={(format) => updateOptions({ format })}
+              original={{
+                value: 'source',
+                label: isPassthrough
+                  ? 'Keep original (no re-encode)'
+                  : 'Keep original',
+              }}
             />
-
-            {(() => {
-              // Keeping the original format copies the audio unless silence
-              // removal forces a re-encode.
-              const isPassthrough =
-                options.format === 'source' && !options.removeSilence;
-              const disableBitrate = isLosslessFormat || isPassthrough;
-              const disabledReason = isPassthrough
-                ? 'Bitrate is preserved when keeping the original format.'
-                : 'Bitrate is not applicable for lossless formats.';
-              return (
-                <Select
-                  label={
-                    <>
-                      <span>Bitrate</span>
-                      {disableBitrate && (
-                        <span
-                          className="tooltip-icon tooltip-icon-active"
-                          data-tooltip={disabledReason}
-                          aria-label={disabledReason}
-                          role="tooltip"
-                        >
-                          i
-                        </span>
-                      )}
-                    </>
-                  }
-                  value={options.bitrate}
-                  groups={[{ options: BITRATE_SELECT_OPTIONS }]}
-                  onChange={(value) => updateOption('bitrate', value)}
-                  disabled={disableBitrate}
-                />
-              );
-            })()}
+            <BitrateSelect
+              value={options.bitrate}
+              onChange={(bitrate) => updateOptions({ bitrate })}
+              disabledReason={
+                isPassthrough
+                  ? 'Bitrate is preserved when keeping the original format.'
+                  : isLossless &&
+                    'Bitrate is not applicable for lossless formats.'
+              }
+            />
+            <div className="input-group">
+              <label htmlFor={fadeInId}>Fade in (seconds)</label>
+              <input
+                id={fadeInId}
+                type="number"
+                min={0}
+                step={0.5}
+                value={options.fadeIn}
+                onChange={(e) =>
+                  updateOptions({ fadeIn: Number(e.target.value) || 0 })
+                }
+              />
+            </div>
+            <div className="input-group">
+              <label htmlFor={fadeOutId}>Fade out (seconds)</label>
+              <input
+                id={fadeOutId}
+                type="number"
+                min={0}
+                step={0.5}
+                value={options.fadeOut}
+                onChange={(e) =>
+                  updateOptions({ fadeOut: Number(e.target.value) || 0 })
+                }
+              />
+            </div>
           </div>
 
-          {options.format !== 'source' &&
-            !formatSupportsCoverArt(options.format as OutputFormat) && (
-              <p className="format-warning">
-                ⚠️ WAV does not support cover art.
-              </p>
-            )}
+          {options.format !== 'source' && (
+            <CoverArtWarning format={options.format} />
+          )}
 
           <div className="silence-removal-section">
             <Checkbox
               checked={options.removeSilence}
-              onChange={(e) => updateOption('removeSilence', e.target.checked)}
+              onChange={(e) =>
+                updateOptions({ removeSilence: e.target.checked })
+              }
             >
               <span>Remove silence from selection</span>
             </Checkbox>
@@ -563,7 +479,9 @@ export function TrimSection({
                       ],
                     },
                   ]}
-                  onChange={(value) => updateOption('silenceThreshold', value)}
+                  onChange={(value) =>
+                    updateOptions({ silenceThreshold: value })
+                  }
                 />
                 <Select
                   label="Min silence duration"
@@ -576,7 +494,9 @@ export function TrimSection({
                       })),
                     },
                   ]}
-                  onChange={(value) => updateOption('silenceDuration', value)}
+                  onChange={(value) =>
+                    updateOptions({ silenceDuration: value })
+                  }
                 />
               </div>
             )}
@@ -586,8 +506,15 @@ export function TrimSection({
                 : 'Enable to automatically strip silent passages from your selection.'}
             </p>
           </div>
-        </section>
+        </Section>
       )}
+
+      <ActionsSection
+        job={job}
+        submitLabel="Trim audio"
+        onSubmit={submit}
+        onReset={onReset}
+      />
     </>
   );
 }

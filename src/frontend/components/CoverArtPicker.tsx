@@ -1,18 +1,26 @@
-import type { ChangeEvent } from 'react';
+import { type ChangeEvent, useId } from 'react';
+import { useObjectUrl } from '../hooks/useObjectUrl';
 
 type CoverArtPickerProps = {
-  previewUrl: string | null;
-  inputId: string;
-  onChange: (file: File | null) => void;
+  cover: Blob | null;
+  /** Shown while there is no cover. */
+  emptyLabel?: string;
+  onChange: (cover: Blob) => void;
 };
 
 export function CoverArtPicker({
-  previewUrl,
-  inputId,
+  cover,
+  emptyLabel = 'No cover',
   onChange,
 }: CoverArtPickerProps) {
-  const handleChange = (e: ChangeEvent<HTMLInputElement>) =>
-    onChange(e.target.files?.[0] ?? null);
+  const inputId = useId();
+  const previewUrl = useObjectUrl(cover);
+  const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) onChange(file);
+    // Lets the same file be selected again.
+    e.target.value = '';
+  };
 
   return (
     <div className="cover-art-container">
@@ -35,7 +43,7 @@ export function CoverArtPicker({
               <circle cx="8.5" cy="8.5" r="1.5" />
               <path d="M21 15l-5-5L5 21" />
             </svg>
-            <span>No cover</span>
+            <span>{emptyLabel}</span>
           </div>
         )}
         <input

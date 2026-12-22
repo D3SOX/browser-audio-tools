@@ -1,49 +1,20 @@
-import type { ChangeEvent, DragEvent, KeyboardEvent, RefObject } from 'react';
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import WaveSurfer from 'wavesurfer.js';
-import { formatSize } from '../utils/formatSize';
-import { Checkbox } from './Checkbox';
+import type { FileResult } from '../api';
+import { ActionsSection } from '../components/ActionsSection';
+import { Checkbox } from '../components/Checkbox';
+import { FileDropzone } from '../components/FileDropzone';
+import { Section } from '../components/Section';
+import { useJob } from '../hooks/useJob';
+import type { ToolProps } from '../types';
+import { loadWaveform } from '../utils/loadWaveform';
+import { splitFilename } from '../utils/splitFilename';
 
-export type VisualizerExportResult = {
-  blob: Blob;
-  filename: string;
-};
-
-export type VisualizerHandle = {
-  exportToPng: () => Promise<VisualizerExportResult>;
-};
-
-type VisualizerSectionProps = {
-  file: File | null;
-  dragOver: boolean;
-  onDrop: (e: DragEvent) => void;
-  onDragOver: (e: DragEvent) => void;
-  onDragLeave: (e: DragEvent) => void;
-  onFileChange: (file: File | null) => void;
-  ref?: RefObject<VisualizerHandle | null>;
-};
-
-export const VisualizerSection = function VisualizerSection({
-  file,
-  dragOver,
-  onDrop,
-  onDragOver,
-  onDragLeave,
-  onFileChange,
-  ref,
-}: VisualizerSectionProps) {
+export function VisualizeTool({ onReset }: ToolProps) {
+  const [file, setFile] = useState<File | null>(null);
+  const job = useJob();
   const waveformRef = useRef<HTMLDivElement>(null);
   const wavesurferRef = useRef<WaveSurfer | null>(null);
-  const fileUrlRef = useRef<string | null>(null);
-  const fileInputId = useId();
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const waveColorId = useId();
   const backgroundColorId = useId();
   const backgroundOpacityId = useId();
@@ -110,41 +81,12 @@ export const VisualizerSection = function VisualizerSection({
     barHeightRef.current = barHeight;
   }, [barHeight]);
 
-  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    onFileChange(e.target.files?.[0] ?? null);
-  };
-  const openFileDialog = () => fileInputRef.current?.click();
-  const handleKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    action: () => void,
-  ) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      action();
-    }
-  };
-
   // Initialize WaveSurfer when file changes
   useEffect(() => {
-    if (!file || !waveformRef.current) {
-      if (wavesurferRef.current) {
-        wavesurferRef.current.destroy();
-        wavesurferRef.current = null;
-      }
-      if (fileUrlRef.current) {
-        URL.revokeObjectURL(fileUrlRef.current);
-        fileUrlRef.current = null;
-      }
-      return;
-    }
+    if (!file || !waveformRef.current) return;
 
     setIsLoading(true);
     setLoadError(null);
-
-    // Clear the container first
-    if (waveformRef.current) {
-      waveformRef.current.innerHTML = '';
-    }
 
     // Create WaveSurfer instance
     const ws = WaveSurfer.create({
@@ -163,30 +105,17 @@ export const VisualizerSection = function VisualizerSection({
 
     wavesurferRef.current = ws;
 
-    const url = URL.createObjectURL(file);
-    fileUrlRef.current = url;
-    const handleLoadError = (error: unknown) => {
-      // Errors after destroy() (switching files) are expected
-      if (wavesurferRef.current !== ws) return;
-      console.error('Failed to load waveform:', error);
-      setIsLoading(false);
-      setLoadError(
-        "Could not load this file. It may be damaged or in a format your browser can't play.",
-      );
-    };
-    // Media errors (e.g. unsupported files) only emit "error"; load() never settles.
-    ws.on('error', handleLoadError);
-    ws.load(url).catch(handleLoadError);
-
     ws.on('ready', () => {
       setIsLoading(false);
     });
 
+    const stopLoading = loadWaveform(ws, file, (message) => {
+      setIsLoading(false);
+      setLoadError(message);
+    });
+
     return () => {
-      if (fileUrlRef.current) {
-        URL.revokeObjectURL(fileUrlRef.current);
-        fileUrlRef.current = null;
-      }
+      stopLoading();
       ws.destroy();
       wavesurferRef.current = null;
     };
@@ -207,7 +136,7 @@ export const VisualizerSection = function VisualizerSection({
     });
   }, [waveColor, normalize, barWidth, barGap, barHeight]);
 
-  const exportToPng = useCallback(async (): Promise<VisualizerExportResult> => {
+  const exportToPng = async (): Promise<FileResult> => {
     if (loadError) {
       throw new Error(loadError);
     }
@@ -258,105 +187,39 @@ export const VisualizerSection = function VisualizerSection({
           reject(new Error('Failed to create PNG blob'));
           return;
         }
-        const filename = file
-          ? `${file.name.replace(/\.[^/.]+$/, '')}-waveform.png`
-          : 'waveform.png';
-        resolve({ blob, filename });
+        const { base } = splitFilename(file?.name ?? 'audio');
+        resolve({ blob, filename: `${base}-waveform.png` });
       }, 'image/png');
     });
-  }, [file, backgroundColor, backgroundOpacity, isLoading, loadError]);
+  };
 
-  // Expose export function to parent via ref
-  useImperativeHandle(
-    ref,
-    () => ({
-      exportToPng,
-    }),
-    [exportToPng],
-  );
+  const submit = () => {
+    if (!file) {
+      job.showError('Please choose an audio file to visualize.');
+      return;
+    }
+    job.run(async () => ({
+      result: await exportToPng(),
+      status: 'Waveform PNG generated. Ready to download.',
+    }));
+  };
 
   return (
     <>
-      <section className="section">
-        <h2 className="section-title">
-          <span className="step-number">2</span>
-          Choose audio file
-        </h2>
-        <button
-          className={`file-dropzone ${dragOver ? 'drag-over' : ''} ${file ? 'has-file' : ''}`}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          type="button"
-          aria-label="Select audio file"
-          onClick={openFileDialog}
-          onKeyDown={(event) => handleKeyDown(event, openFileDialog)}
-        >
-          <input
-            type="file"
-            accept="audio/*,.wav,.flac,.aiff,.aif,.mp3,.ogg,.m4a"
-            onChange={handleFileInputChange}
-            className="file-input-hidden"
-            id={fileInputId}
-            ref={fileInputRef}
-          />
-          <div className="file-dropzone-label">
-            <div className="file-icon">
-              {file ? (
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
-                >
-                  <title>File selected</title>
-                  <path d="M9 12l2 2 4-4" />
-                  <circle cx="12" cy="12" r="10" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  aria-hidden="true"
-                >
-                  <title>Select audio</title>
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="17,8 12,3 7,8" />
-                  <line x1="12" y1="3" x2="12" y2="15" />
-                </svg>
-              )}
-            </div>
-            <div className="file-text">
-              {file ? (
-                <>
-                  <span className="file-name">{file.name}</span>
-                  <span className="file-size">{formatSize(file.size)}</span>
-                </>
-              ) : (
-                <>
-                  <span className="file-cta">
-                    Click to browse or drag & drop
-                  </span>
-                  <span className="file-hint">
-                    Supports WAV, FLAC, AIFF, MP3, OGG, AAC (m4a), and more.
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </button>
-      </section>
+      <Section title="Choose audio file">
+        <FileDropzone
+          label="Select audio to visualize"
+          files={file ? [file] : []}
+          onFiles={([nextFile]) => {
+            setFile(nextFile ?? null);
+            job.clear();
+          }}
+          onReject={job.showError}
+        />
+      </Section>
 
       {file && (
-        <section className="section">
-          <h2 className="section-title">
-            <span className="step-number">3</span>
-            Customize waveform
-          </h2>
-
+        <Section title="Customize waveform">
           <div className="visualizer-options">
             <div className="color-picker-row">
               <div className="color-picker-group">
@@ -508,8 +371,15 @@ export const VisualizerSection = function VisualizerSection({
             )}
             <div ref={waveformRef} className="waveform visualizer-waveform" />
           </div>
-        </section>
+        </Section>
       )}
+
+      <ActionsSection
+        job={job}
+        submitLabel="Generate PNG"
+        onSubmit={submit}
+        onReset={onReset}
+      />
     </>
   );
-};
+}

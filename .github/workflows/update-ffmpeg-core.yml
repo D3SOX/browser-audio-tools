@@ -1,0 +1,55 @@
+name: Update FFmpeg core
+
+# Dependabot can't update the core, as the app loads it from a CDN.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Update version and hashes
+        id: core
+        run: |
+          version=$(bun scripts/update-ffmpeg-core.ts)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Pull requests created with the workflow token don't trigger the Lint
+      # workflow, so run its checks here.
+      - name: Update the wrapper and run checks
+        if: steps.core.outputs.version != ''
+        run: |
+          bun add @ffmpeg/ffmpeg@latest
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          bun lint
+          bun run check
+          bun test
+
+      - name: Create pull request
+        if: steps.core.outputs.version != ''
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: update-ffmpeg-core
+          delete-branch: true
+          sign-commits: true
+          commit-message: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
+          title: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
+          body: |
+            Updates the pinned FFmpeg core with new integrity hashes, and `@ffmpeg/ffmpeg` to its latest version.
+
+            Lint, type check, and tests passed in the workflow. The tests use a native FFmpeg, so convert a file in the preview deployment before merging.

@@ -1,56 +1,65 @@
 import { useId } from 'react';
+import type { OutputFilename } from '../hooks/useOutputFilename';
 import { Checkbox } from './Checkbox';
+import { Section } from './Section';
 
 type OutputFilenameSectionProps = {
-  outputFilename: string;
-  onFilenameChange: (value: string) => void;
-  useAutoFilename: boolean;
-  onAutoFilenameChange: (checked: boolean) => void;
-  placeholder: string;
+  filename: OutputFilename;
+  extension: string;
+  /** Several files keep their own names, so only offer to use the tags. */
+  batch?: boolean;
 };
 
 export function OutputFilenameSection({
-  outputFilename,
-  onFilenameChange,
-  useAutoFilename,
-  onAutoFilenameChange,
-  placeholder,
+  filename,
+  extension,
+  batch = false,
 }: OutputFilenameSectionProps) {
-  // Strip .mp3 from placeholder since we show it as a suffix
-  const basePlaceholder = placeholder.replace(/\.mp3$/i, '');
-  const filenameInputId = useId();
+  const inputId = useId();
+  const suffix = `.${extension}`;
 
   return (
-    <section className="section">
-      <h2 className="section-title">
-        <span className="step-number">4</span>
-        Output filename
-      </h2>
-      <div className="options-grid">
-        <div className="input-group">
-          <label htmlFor={filenameInputId}>Filename</label>
-          <div className="input-with-suffix">
-            <input
-              id={filenameInputId}
-              type="text"
-              value={outputFilename}
-              onChange={(e) => onFilenameChange(e.target.value)}
-              disabled={useAutoFilename}
-              placeholder={basePlaceholder}
-            />
-            <span className="input-suffix">.mp3</span>
+    <Section title={batch ? 'Output filenames' : 'Output filename'}>
+      {!batch && (
+        <div className="options-grid">
+          <div className="input-group">
+            <label htmlFor={inputId}>Filename</label>
+            <div className="input-with-suffix">
+              <input
+                id={inputId}
+                type="text"
+                value={filename.value}
+                onChange={(e) => {
+                  const { value } = e.target;
+                  // The extension is shown as a fixed suffix.
+                  filename.setCustomName(
+                    value.toLowerCase().endsWith(suffix)
+                      ? value.slice(0, -suffix.length)
+                      : value,
+                  );
+                }}
+                disabled={filename.fromTags}
+                placeholder="output"
+              />
+              <span className="input-suffix">{suffix}</span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
       <Checkbox
-        checked={useAutoFilename}
-        onChange={(e) => onAutoFilenameChange(e.target.checked)}
-        className="output-filename-checkbox"
+        checked={filename.fromTags}
+        onChange={(e) => filename.setFromTags(e.target.checked)}
+        className={batch ? '' : 'output-filename-checkbox'}
       >
         <span>
           Use <strong>Artist - Title</strong> format
         </span>
       </Checkbox>
-    </section>
+      {batch && (
+        <p className="hint">
+          Otherwise the files keep their names. The result is a ZIP file.
+        </p>
+      )}
+    </Section>
   );
 }
