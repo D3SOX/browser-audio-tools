@@ -4,7 +4,6 @@ import {
   FORMAT_CONFIG,
   type GenericConvertOptions,
   type ID3Metadata,
-  type OutputFormat,
   processFiles,
 } from '../api';
 import { ActionsSection } from '../components/ActionsSection';
@@ -44,9 +43,15 @@ const DEFAULT_OPTIONS: GenericConvertOptions = {
 
 export function ConvertTool({ onReset }: ToolProps) {
   const [files, setFiles] = useState<File[]>([]);
-  const [options, updateOptions] = useSettings('convert', DEFAULT_OPTIONS);
+  const [settings, updateOptions] = useSettings('convert', DEFAULT_OPTIONS);
   const job = useJob();
-  const { label, lossless, sampleRates, ext } = FORMAT_CONFIG[options.format];
+  const { label, lossless, sampleRates, ext } = FORMAT_CONFIG[settings.format];
+  // The chosen rate only applies to formats that support it.
+  const options: GenericConvertOptions = {
+    ...settings,
+    sampleRate:
+      sampleRates.find((rate) => rate === settings.sampleRate) ?? null,
+  };
 
   const isBatch = files.length > 1;
   const tagSource = useTagSource();
@@ -82,16 +87,6 @@ export function ConvertTool({ onReset }: ToolProps) {
           cover: newCover ?? tagSource.content?.cover ?? null,
         }
       : { source: tagSource.file, tags: changedTags, cover: newCover };
-
-  const changeFormat = (format: OutputFormat) => {
-    const isRateSupported =
-      options.sampleRate !== null &&
-      FORMAT_CONFIG[format].sampleRates.includes(options.sampleRate);
-    updateOptions({
-      format,
-      sampleRate: isRateSupported ? options.sampleRate : null,
-    });
-  };
 
   const submit = () => {
     if (files.length === 0) {
@@ -149,7 +144,10 @@ export function ConvertTool({ onReset }: ToolProps) {
 
       <Section title="Conversion options">
         <div className="options-grid">
-          <FormatSelect value={options.format} onChange={changeFormat} />
+          <FormatSelect
+            value={options.format}
+            onChange={(format) => updateOptions({ format })}
+          />
           <BitrateSelect
             value={options.bitrate}
             onChange={(bitrate) => updateOptions({ bitrate })}
@@ -224,6 +222,7 @@ export function ConvertTool({ onReset }: ToolProps) {
             hint="Copy tags & artwork from another file"
             onFiles={([file]) => {
               if (!file) return;
+              job.clear();
               tagSource.select(file);
               setChangedTags({});
               setNewCover(null);

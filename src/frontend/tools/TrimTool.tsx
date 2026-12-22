@@ -104,6 +104,7 @@ export function TrimTool({ onReset }: ToolProps) {
         end: duration,
         drag: true,
         resize: true,
+        minLength: 0.05,
         content: createRegionContent(),
       });
       regionRef.current = region;

@@ -15,9 +15,10 @@ function tryStorage<T>(access: () => T): T | null {
 
 /** The settings that were changed since the last reset */
 const readChanges = (operation: Operation): Record<string, unknown> =>
-  tryStorage(() =>
-    JSON.parse(localStorage.getItem(getKey(operation)) ?? '{}'),
-  ) ?? {};
+  tryStorage(() => ({
+    // The spread turns anything that isn't an object into an empty one.
+    ...JSON.parse(localStorage.getItem(getKey(operation)) ?? '{}'),
+  })) ?? {};
 
 /** Options of a tool that are remembered until the tool is reset. */
 export function useSettings<T extends object>(
