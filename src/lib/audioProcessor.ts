@@ -90,8 +90,9 @@ async function openCoreCache(): Promise<Cache | null> {
         .map((name) => caches.delete(name)),
     );
     return await caches.open(CORE_CACHE);
-  } catch {
+  } catch (error) {
     // Unavailable in insecure contexts and some private browsing modes.
+    console.warn('[ffmpeg] offline storage is unavailable', error);
     return null;
   }
 }
@@ -105,7 +106,7 @@ async function fetchCoreFile(
   integrity: string,
 ): Promise<Response> {
   const cache = await openCoreCache();
-  const cached = await cache?.match(url);
+  const cached = await cache?.match(url).catch(() => undefined);
   if (cached) return cached;
 
   const response = await fetch(url, { integrity });
