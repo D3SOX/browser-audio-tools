@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   findSilences,
   guessTrimOutput,
+  type ID3Metadata,
   processFiles,
+  readChapters,
   type TrimOptions,
   withTrimmer,
 } from '../api';
@@ -19,10 +21,11 @@ import { SilenceSelects } from '../components/SilenceSelects';
 import { WaveformPlayer } from '../components/WaveformPlayer';
 import { useJob } from '../hooks/useJob';
 import { useSettings } from '../hooks/useSettings';
-import { type Regions, useWaveform } from '../hooks/useWaveform';
+import { useWaveform } from '../hooks/useWaveform';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
-import { splitFilename } from '../utils/splitFilename';
+import { sanitizeFilename, splitFilename } from '../utils/splitFilename';
 import { formatTime } from '../utils/time';
+import { parseTracklist, readTextFile, type Track } from '../utils/tracklist';
 
 const DEFAULT_SETTINGS: Pick<
   TrimOptions,
@@ -39,33 +42,49 @@ const NO_EDITS = { removeSilence: false, fadeIn: 0, fadeOut: 0 };
 // Shorter parts are most likely mistakes, and too short for some formats.
 const MIN_PART_SECONDS = 0.1;
 
-type Part = { start: number; end: number };
+/** Parts are identified by the marker at their start. The first has none. */
+const FIRST_PART = 'first';
 
-function getParts(cuts: number[], duration: number): Part[] {
-  const starts = [0];
-  for (const cut of cuts.toSorted((a, b) => a - b)) {
+type Cut = { id: string; start: number };
+type Part = Cut & { end: number };
+type PartName = Pick<Track, 'title' | 'artist'>;
+
+const NO_NAME: PartName = { title: '', artist: '' };
+
+function getParts(cuts: Cut[], duration: number): Part[] {
+  const starts: Cut[] = [{ id: FIRST_PART, start: 0 }];
+  for (const cut of cuts.toSorted((a, b) => a.start - b.start)) {
     const isFarEnough =
-      cut - (starts.at(-1) ?? 0) >= MIN_PART_SECONDS &&
-      duration - cut >= MIN_PART_SECONDS;
+      cut.start - (starts.at(-1)?.start ?? 0) >= MIN_PART_SECONDS &&
+      duration - cut.start >= MIN_PART_SECONDS;
     if (isFarEnough) starts.push(cut);
   }
-  return starts.map((start, i) => ({ start, end: starts[i + 1] ?? duration }));
+  return starts.map((cut, i) => ({
+    ...cut,
+    end: starts[i + 1]?.start ?? duration,
+  }));
 }
 
 export function SplitTool({ onReset }: ToolProps) {
   const [file, setFile] = useState<File | null>(null);
   const [settings, updateSettings] = useSettings('split', DEFAULT_SETTINGS);
   // The markers on the waveform hold the cuts, this only mirrors them.
-  const [cuts, setCuts] = useState<number[]>([]);
-  const [silenceHint, setSilenceHint] = useState<string | null>(null);
+  const [cuts, setCuts] = useState<Cut[]>([]);
+  // By the id of the part, so they move and disappear with its marker
+  const [names, setNames] = useState<Record<string, PartName>>({});
+  const [albumTags, setAlbumTags] = useState<Partial<ID3Metadata>>({});
+  const [tracklist, setTracklist] = useState('');
+  const [hint, setHint] = useState<string | null>(null);
   const job = useJob();
-  const silenceSearch = useRef<AbortController | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
+  const searchRef = useRef<AbortController | null>(null);
+  const [search, setSearch] = useState<'silences' | 'chapters' | null>(null);
+  const tracklistId = useId();
+  const cueInputRef = useRef<HTMLInputElement>(null);
 
   const waveform = useWaveform(file, {
     onReady: (regions) => {
       const syncCuts = () =>
-        setCuts(regions.getRegions().map(({ start }) => start));
+        setCuts(regions.getRegions().map(({ id, start }) => ({ id, start })));
       regions.on('region-created', syncCuts);
       regions.on('region-updated', syncCuts);
       regions.on('region-removed', syncCuts);
@@ -75,19 +94,41 @@ export function SplitTool({ onReset }: ToolProps) {
   const { duration, currentTime, regionsRef } = waveform;
   const parts = getParts(cuts, duration);
 
-  const addCut = (time: number) => {
-    const isNew = getParts([...cuts, time], duration).length > parts.length;
-    if (isNew) addMarkers(regionsRef.current, [time]);
+  const addMarker = (start: number) =>
+    regionsRef.current?.addRegion({ start, drag: true, resize: false });
+
+  const addCut = (start: number) => {
+    const isNew =
+      getParts([...cuts, { id: '', start }], duration).length > parts.length;
+    if (isNew) addMarker(start);
   };
 
-  const addMarkers = (regions: Regions | null, times: number[]) => {
-    for (const start of times) {
-      regions?.addRegion({ start, drag: true, resize: false });
-    }
+  const removeAllCuts = () => {
+    regionsRef.current?.clearRegions();
+    setNames({});
+    setAlbumTags({});
   };
+
+  /** Replace all cuts. Audio before the first track becomes a part of it. */
+  const cutAtTracks = ([first, ...rest]: Track[]) => {
+    removeAllCuts();
+    const nextNames: Record<string, PartName> = {};
+    if (first) nextNames[FIRST_PART] = first;
+    for (const track of rest) {
+      const marker = addMarker(track.start);
+      if (marker) nextNames[marker.id] = track;
+    }
+    setNames(nextNames);
+  };
+
+  const updateName = (id: string, update: Partial<PartName>) =>
+    setNames((prev) => ({
+      ...prev,
+      [id]: { ...NO_NAME, ...prev[id], ...update },
+    }));
 
   /** Join a part with the previous one. */
-  const removePart = ({ start, end }: Part) => {
+  const removePart = ({ start, end }: Pick<Part, 'start' | 'end'>) => {
     for (const region of regionsRef.current?.getRegions() ?? []) {
       // Includes markers that are too close to the cut to count themselves.
       if (region.start >= start && region.start < end) region.remove();
@@ -95,44 +136,94 @@ export function SplitTool({ onReset }: ToolProps) {
   };
 
   const stopSearch = () => {
-    silenceSearch.current?.abort();
-    silenceSearch.current = null;
-    setIsSearching(false);
+    searchRef.current?.abort();
+    searchRef.current = null;
+    setSearch(null);
   };
 
-  useEffect(() => () => silenceSearch.current?.abort(), []);
+  useEffect(() => () => searchRef.current?.abort(), []);
 
-  const splitAtSilences = async () => {
+  /** Look for places to cut at. Finding nothing leaves the cuts alone. */
+  const cutAtResults = async (
+    kind: NonNullable<typeof search>,
+    find: (file: File, signal: AbortSignal) => Promise<Track[]>,
+    emptyHint: string,
+  ) => {
     if (!file) return;
+    stopSearch();
     const controller = new AbortController();
-    silenceSearch.current = controller;
+    searchRef.current = controller;
     const { signal } = controller;
-    setIsSearching(true);
-    setSilenceHint(null);
+    setSearch(kind);
+    setHint(null);
     try {
-      const times = await findSilences(
-        file,
-        {
-          threshold: settings.silenceThreshold,
-          duration: settings.silenceDuration,
-        },
-        { signal },
-      );
+      const tracks = await find(file, signal);
       if (signal.aborted) return;
-      if (times.length > 0) {
-        regionsRef.current?.clearRegions();
-        addMarkers(regionsRef.current, times);
-      } else {
-        setSilenceHint(
-          'No silence found. Try a higher threshold or a shorter duration.',
-        );
-      }
+      if (tracks.length > 1) cutAtTracks(tracks);
+      else setHint(emptyHint);
     } catch (error) {
       if (signal.aborted) return;
       console.error(error);
-      setSilenceHint('Could not search this file for silence.');
+      setHint(`Could not search this file for ${kind}.`);
     }
     stopSearch();
+  };
+
+  const cutAtSilences = () =>
+    cutAtResults(
+      'silences',
+      async (file, signal) => {
+        const { silenceThreshold: threshold, silenceDuration: duration } =
+          settings;
+        const times = await findSilences(
+          file,
+          { threshold, duration },
+          { signal },
+        );
+        return [0, ...times].map((start) => ({ ...NO_NAME, start }));
+      },
+      'No silence found. Try a higher threshold or a shorter duration.',
+    );
+
+  const cutAtChapters = () =>
+    cutAtResults(
+      'chapters',
+      async (file, signal) => {
+        const chapters = await readChapters(file, { signal });
+        return chapters.map(({ title, start }) => ({
+          start,
+          title,
+          artist: '',
+        }));
+      },
+      'This file has no chapters to cut at.',
+    );
+
+  const cutAtTracklist = (text: string) => {
+    stopSearch();
+    try {
+      const { tracks, album } = parseTracklist(text);
+      const inside = tracks.filter(
+        ({ start }) => start <= duration - MIN_PART_SECONDS,
+      );
+      cutAtTracks(inside);
+      setAlbumTags(album);
+      const missing = tracks.length - inside.length;
+      setHint(
+        missing > 0
+          ? `Left out ${missing} of ${tracks.length} tracks, as they start after the end of this file.`
+          : `Found ${tracks.length} tracks.`,
+      );
+    } catch (error) {
+      setHint(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const openCueSheet = async (cueSheet: File | undefined) => {
+    if (!cueSheet) return;
+    const text = await readTextFile(cueSheet);
+    setTracklist(text);
+    cutAtTracklist(text);
   };
 
   const { isPassthrough, isLossless } = guessTrimOutput(
@@ -156,14 +247,29 @@ export function SplitTool({ onReset }: ToolProps) {
         processFiles(
           parts.map((part, i) => ({ ...part, name: `Part ${i + 1}` })),
           `${base}_split.zip`,
-          async ({ start, end }, partJob, i) => {
+          async ({ id, start, end }, partJob, i) => {
+            const { title, artist } = names[id] ?? NO_NAME;
             const { blob, filename } = await trim(
-              { ...settings, ...NO_EDITS, startTime: start, endTime: end },
+              {
+                ...settings,
+                ...NO_EDITS,
+                startTime: start,
+                endTime: end,
+                tags: {
+                  ...albumTags,
+                  track: `${i + 1}/${parts.length}`,
+                  ...(title && { title }),
+                  ...(artist && { artist }),
+                },
+              },
               partJob.onProgress,
             );
             const number = String(i + 1).padStart(digits, '0');
             const { extension } = splitFilename(filename);
-            return { blob, filename: `${base}_${number}.${extension}` };
+            const name = title
+              ? `${number} ${sanitizeFilename(artist ? `${artist} - ${title}` : title)}`
+              : `${base}_${number}`;
+            return { blob, filename: `${name}.${extension}` };
           },
           batchJob,
         ),
@@ -188,7 +294,9 @@ export function SplitTool({ onReset }: ToolProps) {
             stopSearch();
             setFile(nextFile ?? null);
             setCuts([]);
-            setSilenceHint(null);
+            setNames({});
+            setAlbumTags({});
+            setHint(null);
             job.clear();
           }}
           onReject={job.showError}
@@ -213,7 +321,7 @@ export function SplitTool({ onReset }: ToolProps) {
               type="button"
               className="btn btn-secondary btn-small"
               disabled={cuts.length === 0}
-              onClick={() => regionsRef.current?.clearRegions()}
+              onClick={removeAllCuts}
             >
               Remove all cuts
             </button>
@@ -234,9 +342,9 @@ export function SplitTool({ onReset }: ToolProps) {
               type="button"
               className="btn btn-secondary"
               disabled={!duration}
-              onClick={isSearching ? stopSearch : splitAtSilences}
+              onClick={search === 'silences' ? stopSearch : cutAtSilences}
             >
-              {isSearching ? (
+              {search === 'silences' ? (
                 <>
                   <span className="spinner" /> Cancel search
                 </>
@@ -245,42 +353,110 @@ export function SplitTool({ onReset }: ToolProps) {
               )}
             </button>
           </div>
+          <details className="disclosure tracklist">
+            <summary>Tracklist, CUE sheet, or chapters</summary>
+            <label htmlFor={tracklistId} className="sr-only">
+              Tracklist or CUE sheet
+            </label>
+            <textarea
+              id={tracklistId}
+              rows={6}
+              placeholder={'0:00 Artist - Title\n4:32 Artist - Title'}
+              value={tracklist}
+              onChange={(e) => setTracklist(e.target.value)}
+            />
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                disabled={!duration || !tracklist.trim()}
+                onClick={() => cutAtTracklist(tracklist)}
+              >
+                Cut at tracks
+              </button>
+              <input
+                type="file"
+                accept=".cue,.txt"
+                hidden
+                ref={cueInputRef}
+                onChange={(e) => {
+                  openCueSheet(e.target.files?.[0]);
+                  // Lets the same file be selected again.
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                disabled={!duration}
+                onClick={() => cueInputRef.current?.click()}
+              >
+                Open CUE sheet
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                disabled={!duration}
+                onClick={search === 'chapters' ? stopSearch : cutAtChapters}
+              >
+                {search === 'chapters' ? 'Cancel search' : 'Cut at chapters'}
+              </button>
+            </div>
+          </details>
           <p className="hint" role="status">
-            {silenceHint ??
-              'Cutting at silences replaces your cuts. You can move the markers on the waveform.'}
+            {hint ??
+              'Cutting at silences, tracks, or chapters replaces your cuts. You can move the markers on the waveform.'}
           </p>
 
           {parts.length > 1 && (
-            <ol className="file-list">
-              {parts.map(({ start, end }, i) => (
-                <li key={start} className="file-list-item">
-                  <span className="file-list-name">
-                    {i + 1}. {formatTime(start)} – {formatTime(end)}
-                  </span>
-                  <span className="file-list-size">
-                    {formatTime(end - start)}
-                  </span>
-                  <span className="file-list-actions">
-                    <button
-                      type="button"
-                      aria-label={`Play part ${i + 1}`}
-                      title="Play"
-                      onClick={() => waveform.play(start, end)}
-                    >
-                      <ActionIcon path="M7 4l12 8-12 8z" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Join part ${i + 1} with the previous one`}
-                      title="Join with the previous part"
-                      disabled={i === 0}
-                      onClick={() => removePart({ start, end })}
-                    >
-                      <ActionIcon path="M18 6L6 18M6 6l12 12" />
-                    </button>
-                  </span>
-                </li>
-              ))}
+            <ol className="part-list">
+              {parts.map(({ id, start, end }, i) => {
+                const { title, artist } = names[id] ?? NO_NAME;
+                return (
+                  <li key={id} className="part-list-item">
+                    <span className="part-time">
+                      {i + 1}. {formatTime(start)} – {formatTime(end)}
+                    </span>
+                    <input
+                      type="text"
+                      aria-label={`Artist of part ${i + 1}`}
+                      placeholder="Artist"
+                      value={artist}
+                      onChange={(e) =>
+                        updateName(id, { artist: e.target.value })
+                      }
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Title of part ${i + 1}`}
+                      placeholder="Title"
+                      value={title}
+                      onChange={(e) =>
+                        updateName(id, { title: e.target.value })
+                      }
+                    />
+                    <span className="file-list-actions">
+                      <button
+                        type="button"
+                        aria-label={`Play part ${i + 1}`}
+                        title="Play"
+                        onClick={() => waveform.play(start, end)}
+                      >
+                        <ActionIcon path="M7 4l12 8-12 8z" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Join part ${i + 1} with the previous one`}
+                        title="Join with the previous part"
+                        disabled={i === 0}
+                        onClick={() => removePart({ start, end })}
+                      >
+                        <ActionIcon path="M18 6L6 18M6 6l12 12" />
+                      </button>
+                    </span>
+                  </li>
+                );
+              })}
             </ol>
           )}
         </Section>
@@ -314,8 +490,10 @@ export function SplitTool({ onReset }: ToolProps) {
             <CoverArtWarning format={settings.format} />
           )}
           <p className="hint">
-            Every part keeps the tags of the original. Use Edit Tags to add
-            titles and track numbers.
+            Every part gets a track number and the names you enter. Other tags
+            {Object.keys(albumTags).length > 0
+              ? ' come from the CUE sheet and the original.'
+              : ' stay as in the original.'}
           </p>
         </Section>
       )}

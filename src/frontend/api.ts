@@ -21,6 +21,7 @@ import {
 
 export type {
   Channels,
+  Chapter,
   CoverChange,
   GenericConvertOptions,
   ID3Metadata,
@@ -38,6 +39,7 @@ export {
   findSilences,
   guessOutputFormat,
   guessTrimOutput,
+  readChapters,
   TAGGABLE_FORMATS,
   VIDEO_EXTENSIONS,
 } from '../lib/audioProcessor';

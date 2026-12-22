@@ -154,7 +154,7 @@ export function RetagTool({ onReset }: ToolProps) {
             multiple
             small
             cta="Files to edit"
-            hint="MP3, FLAC, M4A, OGG, or Opus"
+            hint="MP3, FLAC, M4A, M4B, OGG, or Opus"
             onFiles={selectFiles}
             onReject={job.showError}
           />

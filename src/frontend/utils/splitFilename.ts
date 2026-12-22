@@ -1,3 +1,7 @@
+/** Replace characters that Windows doesn't allow in filenames. */
+export const sanitizeFilename = (name: string) =>
+  name.replace(/[<>:"/\\|?*]/g, '_');
+
 /** Split "a.b.mp3" into "a.b" and "mp3". */
 export function splitFilename(name: string): {
   base: string;

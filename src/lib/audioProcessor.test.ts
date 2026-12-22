@@ -282,6 +282,34 @@ await ffmpeg(
 const cover = [...(await loadBytes('cover.jpg'))];
 const VIDEO = '-f lavfi -i testsrc=d=4:s=64x64 -i stereo.flac -c:v mpeg4';
 
+// Three chapters of a second or two
+await Bun.write(
+  join(fixtures, 'chapters.txt'),
+  `;FFMETADATA1
+${[
+  [0, 1, 'One'],
+  [1, 2, 'Two; #2 = "b"'],
+  [2, 4, 'Three'],
+]
+  .map(
+    ([start, end, title]) =>
+      `[CHAPTER]\nTIMEBASE=1/1\nSTART=${start}\nEND=${end}\ntitle=${String(title).replace(/[=;#]/g, '\\$&')}\n`,
+  )
+  .join('')}`,
+);
+await ffmpeg(
+  ...'-i tagged.m4a -i chapters.txt -map 0 -map_chapters 1 -c copy -disposition:v attached_pic book.m4b'.split(
+    ' ',
+  ),
+);
+
+/** The chapters as "start-end title", rounded to tenths of a second */
+const getChapters = async (data: Uint8Array, name: string) =>
+  (await lib.readChapters(toFile(data, name))).map(
+    ({ title, start, end }) =>
+      `${Number(start.toFixed(1))}-${Number(end.toFixed(1))} ${title}`,
+  );
+
 const convert = async (
   name: string,
   format: OutputFormat,
@@ -534,6 +562,21 @@ describe('trim', () => {
     },
   );
 
+  test.each([
+    'tagged.mp3',
+    'tagged.m4a',
+    'tagged.ogg',
+    'tagged.opus',
+    'tagged.flac',
+  ])('changes tags of %s', async (name) => {
+    const tags = { title: 'Part', track: '2/3' };
+    const { data, filename } = await trim(name, { endTime: 2, tags });
+    expect(await readTags(data, filename)).toEqual({
+      tags: { ...TAGS, ...tags },
+      cover,
+    });
+  });
+
   test('writes the new length to FLAC files', async () => {
     const { data } = await trim('tagged.flac', { startTime: 1, endTime: 2 });
     expect(Number((await inspect(data)).duration)).toBeCloseTo(1, 1);
@@ -626,7 +669,7 @@ describe('merge', () => {
   test('keeps surround', async () => {
     const { data } = await lib.mergeAudio(
       [await load('mono.wav'), await load('surround.ac3')],
-      { format: 'flac', bitrate: '320k' },
+      { format: 'flac', bitrate: '320k', chapters: false },
     );
     expect((await inspect(data)).channel_layout).toBe('5.1(side)');
   });
@@ -638,7 +681,7 @@ describe('merge', () => {
         await load('hires.flac'),
         await load('tagged.mp3'),
       ],
-      { format: 'wav', bitrate: '320k' },
+      { format: 'wav', bitrate: '320k', chapters: false },
     );
     const info = await inspect(data);
     expect(info).toMatchObject({
@@ -652,6 +695,104 @@ describe('merge', () => {
       cover: null,
     });
   });
+});
+
+describe('chapters', () => {
+  const BOOK = ['0-1 One', '1-2 Two; #2 = "b"', '2-4 Three'];
+
+  test('stay when editing tags', async () => {
+    const { data, filename } = await lib.retagAudio(
+      await load('book.m4b'),
+      { title: 'New' },
+      'keep',
+    );
+    expect(filename).toBe('book_retagged.m4b');
+    expect(await getChapters(data, filename)).toEqual(BOOK);
+    expect(await readTags(data, filename)).toEqual({
+      tags: { ...TAGS, title: 'New' },
+      cover,
+    });
+  });
+
+  test('stay when converting, unlike the ones of the tag source', async () => {
+    for (const format of ['mp3', 'opus'] as const) {
+      const { data } = await convert('book.m4b', format);
+      expect(await getChapters(data, `a.${format}`)).toEqual(BOOK);
+    }
+    const { data: other } = await convert('stereo.flac', 'mp3', undefined, {
+      source: await load('book.m4b'),
+    });
+    expect(await getChapters(other, 'a.mp3')).toEqual([]);
+  });
+
+  // FFmpeg would move the second one to 1.5 seconds.
+  test('stay in place when editing tags of Ogg files', async () => {
+    const name = 'part.opus';
+    const { data } = await trim('book.m4b', { startTime: 1.5, format: 'opus' });
+    const { data: edited } = await lib.retagAudio(
+      toFile(data, name),
+      {},
+      'keep',
+    );
+    expect(await getChapters(edited, name)).toEqual([
+      '0-0.5 Two; #2 = "b"',
+      '0.5-2.5 Three',
+    ]);
+  });
+
+  test.each([
+    [0, 2, ['0-1 One', '1-2 Two; #2 = "b"']],
+    [1.5, 3, ['0-0.5 Two; #2 = "b"', '0.5-1.5 Three']],
+    // A single chapter is as long as the file.
+    [2, 4, []],
+  ])(
+    'move with the audio from %d to %d',
+    async (startTime, endTime, chapters) => {
+      for (const format of ['source', 'opus'] as const) {
+        const { data, filename } = await trim('book.m4b', {
+          startTime,
+          endTime,
+          format,
+        });
+        expect(await getChapters(data, filename)).toEqual(chapters);
+        expect(Number((await inspect(data)).duration)).toBeCloseTo(
+          endTime - startTime,
+          1,
+        );
+      }
+    },
+  );
+
+  test('start after noise in front', async () => {
+    const { data } = await lib.addNoiseAndConcat(await load('book.m4b'), {
+      durationSeconds: 1,
+      noiseVolume: 0.05,
+      noiseType: 'white',
+      format: 'source',
+      bitrate: '192k',
+      prependNoise: true,
+    });
+    expect((await getChapters(data, 'a.m4a')).at(-1)).toBe('3-5 Three');
+  });
+
+  test.each(['mp3', 'aac', 'opus', 'ogg', 'alac', 'aiff'] as const)(
+    'are added for every merged file to %s',
+    async (format) => {
+      // The headers of these two don't contain their exact length.
+      await ffmpeg(...'-i stereo.flac -b:a 96k raw.aac'.split(' '));
+      await ffmpeg(...'-i stereo.flac -q:a 4 -write_xing 0 raw.mp3'.split(' '));
+      const { data } = await lib.mergeAudio(
+        await Promise.all(['raw.aac', 'tagged.mp3', 'raw.mp3'].map(load)),
+        { format, bitrate: '128k', chapters: true },
+      );
+      const { ext } = lib.FORMAT_CONFIG[format];
+      expect(await getChapters(data, `a.${ext}`)).toEqual([
+        '0-4 raw',
+        `4-8 ${TAGS.title}`,
+        '8-12.1 raw',
+      ]);
+    },
+  );
 });
 
 describe('retag', () => {

@@ -207,6 +207,11 @@ function formatLogDetails(logs: string[]): string {
   return logs.length > 0 ? ` Details: ${logs.slice(-10).join(' | ')}` : '';
 }
 
+async function readText(ff: FFmpeg, path: string): Promise<string> {
+  const data = await ff.readFile(path);
+  return typeof data === 'string' ? data : new TextDecoder().decode(data);
+}
+
 /** Read a finished file and delete it to free its memory. */
 async function readOutput(
   ff: FFmpeg,
@@ -232,6 +237,12 @@ export interface ID3Metadata {
   genre: string;
 }
 
+export interface Chapter {
+  title: string;
+  start: number; // seconds
+  end: number; // seconds
+}
+
 interface AudioInfo {
   codec: string;
   sampleRate: number;
@@ -241,6 +252,9 @@ interface AudioInfo {
   /** Bits per sample, or null for lossy codecs, which don't have a bit depth. */
   bitDepth: number | null;
   isFloat: boolean;
+  /** Seconds, or null if the file doesn't say exactly */
+  duration: number | null;
+  chapters: Chapter[];
   /** FFmpeg's name of the container format */
   container: string;
   /** Stream index of the embedded cover art. */
@@ -258,13 +272,23 @@ interface ProbeStream {
   channel_layout?: string;
   bits_per_sample?: number;
   bits_per_raw_sample?: string;
+  duration?: string;
   disposition?: { attached_pic?: number };
   tags?: Record<string, string>;
 }
 
 interface ProbeOutput {
   streams?: ProbeStream[];
-  format?: { format_name?: string; tags?: Record<string, string> };
+  format?: {
+    format_name?: string;
+    duration?: string;
+    tags?: Record<string, string>;
+  };
+  chapters?: {
+    start_time: string;
+    end_time: string;
+    tags?: { title?: string };
+  }[];
 }
 
 /** Layouts that every surround encoder takes, by their number of channels */
@@ -290,24 +314,33 @@ async function probe(
   path: string,
 ): Promise<AudioInfo> {
   const outputPath = tempFile('json');
-  const exitCode = await ff.ffprobe([
-    '-v',
-    'error',
-    '-show_streams',
-    '-show_format',
-    '-of',
-    'json',
-    path,
-    '-o',
-    outputPath,
-  ]);
+  let isEstimate = false;
+  const logHandler = ({ message }: { message: string }) => {
+    isEstimate ||= message.includes('Estimating duration');
+  };
+  ff.on('log', logHandler);
+  const exitCode = await ff
+    .ffprobe([
+      '-v',
+      'warning',
+      '-show_streams',
+      '-show_format',
+      '-show_chapters',
+      '-of',
+      'json',
+      path,
+      '-o',
+      outputPath,
+    ])
+    .finally(() => ff.off('log', logHandler));
   if (exitCode !== 0) {
     throw new Error('Could not read this file. It may be damaged.');
   }
-  const json = await ff.readFile(outputPath);
-  const { streams = [], format }: ProbeOutput = JSON.parse(
-    json instanceof Uint8Array ? new TextDecoder().decode(json) : json,
-  );
+  const {
+    streams = [],
+    format,
+    chapters = [],
+  }: ProbeOutput = JSON.parse(await readText(ff, outputPath));
   const audio = streams.find((stream) => stream.codec_type === 'audio');
   if (!audio) {
     throw new Error('This file has no audio.');
@@ -322,6 +355,10 @@ async function probe(
   );
   const codec = audio.codec_name ?? '';
   const { channels = 2, channel_layout: layout = '' } = audio;
+  // A video can be longer than its audio.
+  const duration = Number(
+    audio.duration ?? (streams.length === 1 ? format?.duration : undefined),
+  );
   return {
     codec,
     sampleRate: Number(audio.sample_rate),
@@ -332,6 +369,12 @@ async function probe(
       ? Number(audio.bits_per_raw_sample) || audio.bits_per_sample || 16
       : null,
     isFloat: /^pcm_f/.test(codec),
+    duration: duration > 0 && !isEstimate ? duration : null,
+    chapters: chapters.map(({ start_time, end_time, tags }) => ({
+      title: tags?.title ?? '',
+      start: Number(start_time),
+      end: Number(end_time),
+    })),
     container: format?.format_name ?? '',
     coverIndex: cover?.index ?? null,
     tags: {
@@ -345,6 +388,30 @@ async function probe(
       genre: tags.get('genre') ?? '',
     },
   };
+}
+
+/** Decode a file to find out how long its audio is. */
+async function measureDuration(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  path: string,
+): Promise<number> {
+  const reportPath = tempFile('txt');
+  await exec(ff, [
+    '-progress',
+    reportPath,
+    '-i',
+    path,
+    '-map',
+    '0:a:0',
+    '-f',
+    'null',
+    '-',
+  ]);
+  const report = await readText(ff, reportPath);
+  const [, microseconds] =
+    [...report.matchAll(/^out_time_us=(\d+)/gm)].at(-1) ?? [];
+  return Number(microseconds ?? 0) / 1e6;
 }
 
 export type OutputFormat =
@@ -372,11 +439,15 @@ export interface TrimOptions {
   silenceDuration: number; // seconds (minimum silence duration to remove)
   fadeIn: number; // seconds
   fadeOut: number; // seconds
+  /** Tags to change */
+  tags?: Partial<ID3Metadata>;
 }
 
 export interface MergeOptions {
   format: OutputFormat;
   bitrate: string;
+  /** Add a chapter for every file, if the format supports them. */
+  chapters: boolean;
 }
 
 export const FORMAT_CONFIG: Record<
@@ -388,6 +459,7 @@ export const FORMAT_CONFIG: Record<
     mime: string;
     lossless: boolean;
     supportsCoverArt: boolean;
+    supportsChapters: boolean;
     // Only combinations that are broadly supported in browsers.
     sampleRates: SampleRate[];
   }
@@ -399,6 +471,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/mpeg',
     lossless: false,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [44100, 48000],
   },
   aac: {
@@ -408,6 +481,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/mp4',
     lossless: false,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [44100, 48000, 96000],
   },
   opus: {
@@ -417,6 +491,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/ogg',
     lossless: false,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [48000],
   },
   ogg: {
@@ -426,6 +501,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/ogg',
     lossless: false,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [44100, 48000, 96000],
   },
   wav: {
@@ -435,6 +511,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/wav',
     lossless: true,
     supportsCoverArt: false,
+    supportsChapters: false,
     sampleRates: [44100, 48000, 96000],
   },
   flac: {
@@ -444,6 +521,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/flac',
     lossless: true,
     supportsCoverArt: true,
+    supportsChapters: false,
     sampleRates: [44100, 48000, 96000],
   },
   alac: {
@@ -453,6 +531,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/mp4',
     lossless: true,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [44100, 48000, 96000],
   },
   aiff: {
@@ -462,6 +541,7 @@ export const FORMAT_CONFIG: Record<
     mime: 'audio/aiff',
     lossless: true,
     supportsCoverArt: true,
+    supportsChapters: true,
     sampleRates: [44100, 48000, 96000],
   },
 };
@@ -530,6 +610,69 @@ function copyTagsArgs(source: AudioInfo, inputIndex = 0): string[] {
     // Ogg files keep their tags in the audio stream instead of the container.
     source.container === 'ogg' ? `${inputIndex}:s:a:0` : String(inputIndex),
   ];
+}
+
+/**
+ * Ogg stores chapters as tags. FFmpeg can write them too, but puts chapters that
+ * start in the second half of a second one second too late.
+ */
+const getOggChaptersArgs = (chapters: Chapter[]): string[] => [
+  '-map_chapters',
+  '-1',
+  ...chapters.flatMap(({ title, start }, i) => {
+    const tag = `CHAPTER${String(i + 1).padStart(3, '0')}`;
+    const [hours, minutes, seconds] = [
+      start / 3600,
+      (start / 60) % 60,
+      start % 60,
+    ];
+    const pad = (value: number) => String(Math.floor(value)).padStart(2, '0');
+    const milliseconds = Math.floor((start * 1000) % 1000);
+    const time = `${pad(hours)}:${pad(minutes)}:${pad(seconds)}.${String(milliseconds).padStart(3, '0')}`;
+    return [
+      '-metadata:s:a:0',
+      `${tag}=${time}`,
+      '-metadata:s:a:0',
+      `${tag}NAME=${title}`,
+    ];
+  }),
+];
+
+/** Keep the chapters of the first input. */
+const keepChaptersArgs = (format: OutputFormat, source: AudioInfo): string[] =>
+  isOggFormat(format)
+    ? getOggChaptersArgs(source.chapters)
+    : ['-map_chapters', '0'];
+
+/**
+ * Arguments that replace the chapters of the inputs. Adds the input they need.
+ * Without chapters, the output gets none.
+ */
+async function setChaptersArgs(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  format: OutputFormat | undefined,
+  chapters: Chapter[],
+  inputArgs: string[],
+): Promise<string[]> {
+  if (chapters.length === 0) return ['-map_chapters', '-1'];
+  if (format && isOggFormat(format)) return getOggChaptersArgs(chapters);
+  const toMilliseconds = (seconds: number) => Math.round(seconds * 1000);
+  const text = chapters.flatMap(({ title, start, end }) => [
+    '[CHAPTER]',
+    'TIMEBASE=1/1000',
+    `START=${toMilliseconds(start)}`,
+    `END=${toMilliseconds(end)}`,
+    `title=${title.replace(/[=;#\\\n]/g, '\\$&')}`,
+  ]);
+  const path = tempFile('txt');
+  await ff.writeFile(
+    path,
+    new TextEncoder().encode([';FFMETADATA1', ...text, ''].join('\n')),
+  );
+  const index = inputArgs.filter((arg) => arg === '-i').length;
+  inputArgs.push('-f', 'ffmetadata', '-i', path);
+  return ['-map_chapters', String(index)];
 }
 
 /**
@@ -740,9 +883,10 @@ export function addNoiseAndConcat(
     const config = FORMAT_CONFIG[format];
     const outputPath = tempFile(config.ext);
 
+    const noiseDuration = Math.max(1, options.durationSeconds);
     const noise = [
       `anoisesrc=color=${options.noiseType}`,
-      `duration=${Math.max(1, options.durationSeconds)}`,
+      `duration=${noiseDuration}`,
       `amplitude=${options.noiseVolume}`,
       `sample_rate=${source.sampleRate}`,
     ].join(':');
@@ -756,15 +900,25 @@ export function addNoiseAndConcat(
     ].join(',');
     const order = options.prependNoise ? '[n][0:a:0]' : '[0:a:0][n]';
 
+    const args = ['-i', inputPath, '-f', 'lavfi', '-i', noise];
+    const offset = options.prependNoise ? noiseDuration : 0;
+    const chaptersArgs = await setChaptersArgs(
+      ff,
+      tempFile,
+      format,
+      source.chapters.map(({ title, start, end }) => ({
+        title,
+        start: start + offset,
+        end: end + offset,
+      })),
+      args,
+    );
+
     const logs = await exec(
       ff,
       [
-        '-i',
-        inputPath,
-        '-f',
-        'lavfi',
-        '-i',
-        noise,
+        ...args,
+        ...chaptersArgs,
         '-filter_complex',
         `[1:a]${noiseFilters}[n];${order}concat=n=2:v=0:a=1[aout]`,
         '-map',
@@ -870,11 +1024,24 @@ function setTagsArgs(
   return args;
 }
 
+/**
+ * Set the tags of a re-encoded or cut file. Ogg files keep them in the audio
+ * stream, where FFmpeg also copies the ones of an Ogg input to.
+ */
+const setOutputTagsArgs = (
+  format: OutputFormat,
+  tags: Partial<ID3Metadata> = {},
+): string[] => [
+  ...setTagsArgs(tags),
+  ...(isOggFormat(format) ? setTagsArgs(tags, '-metadata:s:a:0') : []),
+];
+
 /** File extensions the tag editor can write. */
 export const TAGGABLE_FORMATS: Record<string, OutputFormat> = {
   mp3: 'mp3',
   flac: 'flac',
   m4a: 'aac',
+  m4b: 'aac',
   ogg: 'ogg',
   oga: 'ogg',
   opus: 'opus',
@@ -922,6 +1089,7 @@ export function retagAudio(
       '-c:a',
       'copy',
       ...coverArgs,
+      ...keepChaptersArgs(format, source),
       ...setTagsArgs(
         metadata,
         isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
@@ -1054,10 +1222,7 @@ async function convertTagsArgs(
     // FFmpeg would also copy the stream's own tags, which Ogg inputs have.
     ...(tagging.source ? ['-map_metadata:s:a:0', '-1'] : []),
     ...coverArgs,
-    ...setTagsArgs(tagging.tags ?? {}),
-    ...(isOggFormat(format)
-      ? setTagsArgs(tagging.tags ?? {}, '-metadata:s:a:0')
-      : []),
+    ...setOutputTagsArgs(format, tagging.tags),
   ];
 }
 
@@ -1115,6 +1280,7 @@ export function convertAudio(
         options.bitrate,
       ),
       ...tagsArgs,
+      ...keepChaptersArgs(format, source),
       ...(format === 'mp3' ? ['-id3v2_version', '3'] : []),
       '-y',
       outputPath,
@@ -1174,6 +1340,7 @@ const EXTENSION_FORMATS: Record<string, OutputFormat> = {
   opus: 'opus',
   aac: 'aac',
   m4a: 'aac',
+  m4b: 'aac',
   wav: 'wav',
   wave: 'wav',
   flac: 'flac',
@@ -1241,6 +1408,22 @@ export function guessTrimOutput(
   };
 }
 
+/** The chapters of a part, or none if it only has one. */
+function getChaptersBetween(
+  chapters: Chapter[],
+  { startTime, endTime }: Pick<TrimOptions, 'startTime' | 'endTime'>,
+): Chapter[] {
+  const inside = chapters
+    .map(({ title, start, end }) => ({
+      title,
+      start: Math.max(start, startTime) - startTime,
+      end: Math.min(end, endTime) - startTime,
+    }))
+    // Cutting next to the end of a chapter shouldn't leave a tiny one.
+    .filter(({ start, end }) => end - start > 0.1);
+  return inside.length > 1 ? inside : [];
+}
+
 export type Trim<Result> = (
   options: TrimOptions,
   onProgress?: ProgressCallback,
@@ -1301,6 +1484,8 @@ function createTrim(
         ? config.ext
         : (PASSTHROUGH_EXT_ALIASES[inputExt] ?? inputExt);
     const outputPath = tempFile(outputExt);
+    // How the output stores tags, which also exists for unknown codecs
+    const tagFormat = EXTENSION_FORMATS[outputExt];
 
     // Seek and limit the input, so filters such as silence removal only
     // ever see the selected range.
@@ -1311,10 +1496,21 @@ function createTrim(
       String(duration),
       '-i',
       inputPath,
+    ];
+    const chapters = getChaptersBetween(source.chapters, options);
+    args.push(
+      // Removing silence moves the audio, so they would no longer fit.
+      ...(await setChaptersArgs(
+        ff,
+        tempFile,
+        tagFormat,
+        options.removeSilence ? [] : chapters,
+        args,
+      )),
       '-map',
       '0:a:0',
       ...copyTagsArgs(source),
-    ];
+    );
     if (isPassthrough || !format) {
       args.push('-c:a', 'copy');
     } else {
@@ -1322,10 +1518,10 @@ function createTrim(
       if (filters.length > 0) args.push('-af', filters.join(','));
       args.push(...encoderArgs(format, source, options.bitrate));
     }
-    const coverFormat = EXTENSION_FORMATS[outputExt];
-    if (coverFormat) {
+    if (tagFormat) {
       args.push(
-        ...(await keepCoverArgs(ff, tempFile, coverFormat, inputPath, source)),
+        ...(await keepCoverArgs(ff, tempFile, tagFormat, inputPath, source)),
+        ...setOutputTagsArgs(tagFormat, options.tags),
       );
     }
     args.push('-y', outputPath);
@@ -1337,6 +1533,16 @@ function createTrim(
       mime: config?.mime ?? 'application/octet-stream',
     };
   };
+}
+
+export function readChapters(
+  input: File,
+  { signal }: JobOptions = {},
+): Promise<Chapter[]> {
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
+    return (await probe(ff, tempFile, inputPath)).chapters;
+  });
 }
 
 /**
@@ -1366,10 +1572,8 @@ export function findSilences(
       ],
       onProgress,
     );
-    const report = await ff.readFile(reportPath);
-    const text =
-      report instanceof Uint8Array ? new TextDecoder().decode(report) : report;
-    const silences = text.matchAll(
+    const report = await readText(ff, reportPath);
+    const silences = report.matchAll(
       /silence_start=(\S+)[\s\S]*?silence_end=(\S+)/g,
     );
     return [...silences]
@@ -1391,10 +1595,22 @@ export function mergeAudio(
     const outputPath = tempFile(config.ext);
     const args: string[] = [];
     const sources: AudioInfo[] = [];
+    const chapters: Chapter[] = [];
     for (const input of inputs) {
       const path = await addInput(input, input.name);
-      sources.push(await probe(ff, tempFile, path));
+      const source = await probe(ff, tempFile, path);
+      sources.push(source);
       args.push('-i', path);
+      if (options.chapters && config.supportsChapters) {
+        const start = chapters.at(-1)?.end ?? 0;
+        const duration =
+          source.duration ?? (await measureDuration(ff, tempFile, path));
+        chapters.push({
+          title: source.tags.title || getBaseName(input.name),
+          start,
+          end: start + duration,
+        });
+      }
     }
 
     // concat needs the same format everywhere, so use the best one.
@@ -1417,10 +1633,10 @@ export function mergeAudio(
       `${filters.join(';')};${labels}concat=n=${sources.length}:v=0:a=1[aout]`,
       '-map',
       '[aout]',
-      '-map_metadata',
+      // Without ":g", the chapters would lose their titles.
+      '-map_metadata:g',
       '-1',
-      '-map_chapters',
-      '-1',
+      ...(await setChaptersArgs(ff, tempFile, options.format, chapters, args)),
       ...encoderArgs(options.format, merged, options.bitrate),
       '-y',
       outputPath,

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { FORMAT_CONFIG, type MergeOptions, mergeAudio } from '../api';
 import { ActionIcon } from '../components/ActionIcon';
 import { ActionsSection } from '../components/ActionsSection';
+import { Checkbox } from '../components/Checkbox';
 import { BitrateSelect, FormatSelect } from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
@@ -13,6 +14,7 @@ import { formatSize } from '../utils/formatSize';
 const DEFAULT_OPTIONS: MergeOptions = {
   format: 'mp3',
   bitrate: DEFAULT_BITRATE,
+  chapters: false,
 };
 
 type Track = { id: number; file: File };
@@ -23,7 +25,7 @@ export function MergeTool({ onReset }: ToolProps) {
   const nextIdRef = useRef(0);
   const [options, updateOptions] = useSettings('merge', DEFAULT_OPTIONS);
   const job = useJob();
-  const { label, lossless } = FORMAT_CONFIG[options.format];
+  const { label, lossless, supportsChapters } = FORMAT_CONFIG[options.format];
 
   const changeTracks = (nextTracks: Track[]) => {
     setTracks(nextTracks);
@@ -129,8 +131,22 @@ export function MergeTool({ onReset }: ToolProps) {
             }
           />
         </div>
+        <Checkbox
+          checked={options.chapters && supportsChapters}
+          disabled={!supportsChapters}
+          onChange={(e) => updateOptions({ chapters: e.target.checked })}
+          className="output-option"
+        >
+          <span>
+            Add a chapter for every file
+            {!supportsChapters && ` (not supported by ${label})`}
+          </span>
+        </Checkbox>
         <p className="hint">
-          The result has no tags or cover art. Use Edit Tags to add them.
+          {options.chapters &&
+            supportsChapters &&
+            'Chapters are named after the title in the tags, or the file. '}
+          The result has no other tags or cover art. Use Edit Tags to add them.
         </p>
       </Section>
 
