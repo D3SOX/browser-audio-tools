@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from 'react';
 import type { Waveform } from '../hooks/useWaveform';
-import { formatTime } from '../utils/formatTime';
+import { formatTime } from '../utils/time';
 
 type WaveformPlayerProps = {
   waveform: Waveform;

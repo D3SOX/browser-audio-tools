@@ -1308,8 +1308,15 @@ input[type="text"]:disabled,
 
 .preview-name {
   font-size: 0.8rem;
-  color: var(--text-secondary);
+  color: var(--accent-primary);
+  text-decoration: none;
   word-break: break-word;
+  transition: color var(--transition-fast);
+}
+
+.preview-name:hover {
+  color: var(--accent-secondary);
+  text-decoration: underline;
 }
 
 .preview-note {

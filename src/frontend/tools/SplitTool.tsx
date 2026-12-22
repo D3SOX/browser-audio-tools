@@ -21,8 +21,8 @@ import { useJob } from '../hooks/useJob';
 import { useSettings } from '../hooks/useSettings';
 import { type Regions, useWaveform } from '../hooks/useWaveform';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
-import { formatTime } from '../utils/formatTime';
 import { splitFilename } from '../utils/splitFilename';
+import { formatTime } from '../utils/time';
 
 const DEFAULT_SETTINGS: Pick<
   TrimOptions,

@@ -28,12 +28,13 @@ export type {
   NoiseOptions,
   NoiseType,
   OutputFormat,
+  OutputFormatChoice,
   SampleRate,
   TrimOptions,
-  TrimOutputFormat,
 } from '../lib/audioProcessor';
 export {
   FORMAT_CONFIG,
+  guessOutputFormat,
   guessTrimOutput,
   TAGGABLE_FORMATS,
   VIDEO_EXTENSIONS,

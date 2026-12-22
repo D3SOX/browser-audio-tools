@@ -42,7 +42,12 @@ const canonicalUrl = new URL(path, Astro.site).href;
     <script is:inline>
       (() => {
         const doc = document.documentElement;
-        const storedTheme = localStorage.getItem('theme');
+        let storedTheme = null;
+        try {
+          storedTheme = localStorage.getItem('theme');
+        } catch {
+          // Browsers can block the storage.
+        }
         const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
         const theme = storedTheme ?? 'system';
         const resolvedTheme =

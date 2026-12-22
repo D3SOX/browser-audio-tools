@@ -15,6 +15,7 @@ export interface NoiseOptions {
   durationSeconds: number;
   noiseVolume: number;
   noiseType: NoiseType;
+  format: OutputFormatChoice;
   bitrate: string;
   prependNoise: boolean;
 }
@@ -212,6 +213,8 @@ interface AudioInfo {
   codec: string;
   sampleRate: number;
   channels: number;
+  /** FFmpeg's name of the channel layout, such as "5.1(side)" */
+  layout: string;
   /** Bits per sample, or null for lossy codecs, which don't have a bit depth. */
   bitDepth: number | null;
   isFloat: boolean;
@@ -229,6 +232,7 @@ interface ProbeStream {
   sample_fmt?: string;
   sample_rate?: string;
   channels?: number;
+  channel_layout?: string;
   bits_per_sample?: number;
   bits_per_raw_sample?: string;
   disposition?: { attached_pic?: number };
@@ -239,6 +243,21 @@ interface ProbeOutput {
   streams?: ProbeStream[];
   format?: { format_name?: string; tags?: Record<string, string> };
 }
+
+/** Layouts that every surround encoder takes, by their number of channels */
+const STANDARD_LAYOUTS = [
+  'mono',
+  'stereo',
+  '3.0',
+  'quad',
+  '5.0',
+  '5.1',
+  '6.1',
+  '7.1',
+];
+
+const getStandardLayout = (channels: number) =>
+  STANDARD_LAYOUTS[channels - 1] ?? '7.1';
 
 const LOSSLESS_CODECS = /^(pcm_|flac$|alac$|wavpack$|ape$|tta$)/;
 
@@ -279,10 +298,13 @@ async function probe(
     ]),
   );
   const codec = audio.codec_name ?? '';
+  const { channels = 2, channel_layout: layout = '' } = audio;
   return {
     codec,
     sampleRate: Number(audio.sample_rate),
-    channels: audio.channels ?? 2,
+    channels,
+    // Files can have none, or one that filters don't take by its name.
+    layout: /^[\w.()]+$/.test(layout) ? layout : getStandardLayout(channels),
     bitDepth: LOSSLESS_CODECS.test(codec)
       ? Number(audio.bits_per_raw_sample) || audio.bits_per_sample || 16
       : null,
@@ -304,7 +326,8 @@ async function probe(
 
 export type OutputFormat =
   'mp3' | 'ogg' | 'opus' | 'aac' | 'wav' | 'flac' | 'alac' | 'aiff';
-export type TrimOutputFormat = OutputFormat | 'source';
+/** "source" keeps the format of the input. */
+export type OutputFormatChoice = OutputFormat | 'source';
 export type SampleRate = 44100 | 48000 | 96000;
 export type Channels = 1 | 2 | 'auto';
 
@@ -319,7 +342,7 @@ export interface GenericConvertOptions {
 export interface TrimOptions {
   startTime: number; // seconds
   endTime: number; // seconds
-  format: TrimOutputFormat;
+  format: OutputFormatChoice;
   bitrate: string;
   removeSilence: boolean;
   silenceThreshold: number; // dB (e.g., -50)
@@ -459,6 +482,10 @@ function encoderArgs(
     } else if (format === 'opus') {
       // Opus allows at most 256 kbps per channel.
       args.push('-b:a', `${Math.min(kbps, 256 * source.channels)}k`);
+      // It also rejects some surround layouts, such as the one of AC-3.
+      if (source.channels > 2) {
+        args.push('-channel_layout', getStandardLayout(source.channels));
+      }
     } else {
       args.push('-b:a', `${kbps}k`);
     }
@@ -686,8 +713,10 @@ export function addNoiseAndConcat(
 ): Promise<ProcessResult> {
   return withFFmpeg(signal, async (ff, tempFile) => {
     const inputPath = await writeInput(ff, tempFile, input, inputFilename);
-    const outputPath = tempFile('mp3');
     const source = await probe(ff, tempFile, inputPath);
+    const format = resolveFormat(options.format, source, inputFilename);
+    const config = FORMAT_CONFIG[format];
+    const outputPath = tempFile(config.ext);
 
     const noise = [
       `anoisesrc=color=${options.noiseType}`,
@@ -701,7 +730,7 @@ export function addNoiseAndConcat(
       ...(options.noiseType === 'pink'
         ? ['highpass=f=20', 'lowpass=f=4000']
         : []),
-      `aformat=channel_layouts=${layoutName(source.channels)}`,
+      `aformat=channel_layouts=${source.layout}`,
     ].join(',');
     const order = options.prependNoise ? '[n][0:a:0]' : '[0:a:0][n]';
 
@@ -718,11 +747,10 @@ export function addNoiseAndConcat(
         `[1:a]${noiseFilters}[n];${order}concat=n=2:v=0:a=1[aout]`,
         '-map',
         '[aout]',
-        ...encoderArgs('mp3', source, options.bitrate),
+        ...encoderArgs(format, source, options.bitrate),
         ...copyTagsArgs(source),
-        ...(await keepCoverArgs(ff, tempFile, 'mp3', inputPath, source)),
-        '-id3v2_version',
-        '3',
+        ...(await keepCoverArgs(ff, tempFile, format, inputPath, source)),
+        ...(format === 'mp3' ? ['-id3v2_version', '3'] : []),
         '-y',
         outputPath,
       ],
@@ -730,8 +758,8 @@ export function addNoiseAndConcat(
     );
     return {
       data: await readOutput(ff, outputPath, logs),
-      filename: `${getBaseName(inputFilename)}_noise.mp3`,
-      mime: FORMAT_CONFIG.mp3.mime,
+      filename: `${getBaseName(inputFilename)}_noise.${config.ext}`,
+      mime: config.mime,
     };
   });
 }
@@ -892,8 +920,6 @@ export function retagAudio(
   });
 }
 
-const layoutName = (channels: number) => (channels === 1 ? 'mono' : 'stereo');
-
 /** loudnorm outputs 192 kHz, so go back to a rate the format can store. */
 function getOutputSampleRate(format: OutputFormat, sourceRate: number): number {
   const { lossless, sampleRates } = FORMAT_CONFIG[format];
@@ -1052,7 +1078,7 @@ export function convertAudio(
       const preFilter =
         channels === 'auto'
           ? ''
-          : `aformat=channel_layouts=${layoutName(channels)},`;
+          : `aformat=channel_layouts=${getStandardLayout(channels)},`;
       const filter = await getLoudnessFilter(
         ff,
         inputPath,
@@ -1110,6 +1136,21 @@ function getSourceFormat({
   return formats[codec];
 }
 
+/** The format to encode to */
+function resolveFormat(
+  choice: OutputFormatChoice,
+  source: AudioInfo,
+  inputFilename: string,
+): OutputFormat {
+  const format = choice === 'source' ? getSourceFormat(source) : choice;
+  if (!format) {
+    throw new Error(
+      `Re-encoding to the original format is not supported for ".${getExtension(inputFilename)}" files. Pick an output format instead.`,
+    );
+  }
+  return format;
+}
+
 /** What an extension usually contains. The codec is only known after probing. */
 const EXTENSION_FORMATS: Record<string, OutputFormat> = {
   mp3: 'mp3',
@@ -1162,20 +1203,26 @@ const changesAudio = ({ removeSilence, fadeIn, fadeOut }: TrimOptions) =>
   removeSilence || fadeIn > 0 || fadeOut > 0;
 
 /**
- * What trimming a file will do, judging by its name. This is only for the form,
+ * The format a file will have, judging by its name. This is only for the form,
  * as a file can contain other codecs than its extension suggests.
  */
+export const guessOutputFormat = (
+  choice: OutputFormatChoice,
+  inputFilename: string,
+): OutputFormat | undefined =>
+  choice === 'source' ? EXTENSION_FORMATS[getExtension(inputFilename)] : choice;
+
+/** What trimming a file will do, judging by its name. */
 export function guessTrimOutput(
   options: TrimOptions,
   inputFilename: string,
 ): { isPassthrough: boolean; isLossless: boolean } {
-  const isSource = options.format === 'source';
-  const format =
-    options.format === 'source'
-      ? EXTENSION_FORMATS[getExtension(inputFilename)]
-      : options.format;
+  const format = guessOutputFormat(options.format, inputFilename);
   return {
-    isPassthrough: isSource && format !== 'flac' && !changesAudio(options),
+    isPassthrough:
+      options.format === 'source' &&
+      format !== 'flac' &&
+      !changesAudio(options),
     isLossless: format !== undefined && FORMAT_CONFIG[format].lossless,
   };
 }
@@ -1197,22 +1244,19 @@ export function trimAudio(
 
     const inputExt = getExtension(inputFilename);
     const isVideo = VIDEO_EXTENSIONS.includes(inputExt);
-    const format =
-      options.format === 'source' ? getSourceFormat(source) : options.format;
+    const sourceFormat = getSourceFormat(source);
     const isPassthrough =
       options.format === 'source' &&
       !changesAudio(options) &&
       // A copied FLAC stream would still claim the original length in its
       // header. Encoding it again is lossless.
-      format !== 'flac' &&
+      sourceFormat !== 'flac' &&
       // WAV can't store every kind of PCM that videos can.
-      !(isVideo && format === 'wav');
+      !(isVideo && sourceFormat === 'wav');
     // Stream copy works for any container; re-encoding needs a known format.
-    if (!isPassthrough && !format) {
-      throw new Error(
-        `Fading or removing silence while keeping the original format is not supported for ".${inputExt}" files. Pick an output format instead.`,
-      );
-    }
+    const format = isPassthrough
+      ? sourceFormat
+      : resolveFormat(options.format, source, inputFilename);
     const config = format ? FORMAT_CONFIG[format] : null;
     // Use an extension FFmpeg maps to the right muxer (".wave" isn't one).
     const outputExt =
@@ -1318,15 +1362,18 @@ export function mergeAudio(
     }
 
     // concat needs the same format everywhere, so use the best one.
+    const { channels, layout } = sources.reduce((most, source) =>
+      source.channels > most.channels ? source : most,
+    );
     const merged = {
       sampleRate: Math.max(...sources.map((source) => source.sampleRate)),
-      channels: sources.some((source) => source.channels > 1) ? 2 : 1,
+      channels,
       bitDepth: Math.max(...sources.map((source) => source.bitDepth ?? 16)),
       isFloat: sources.some((source) => source.isFloat),
     };
     const filters = sources.map(
       (_, i) =>
-        `[${i}:a:0]aformat=sample_rates=${merged.sampleRate}:channel_layouts=${layoutName(merged.channels)}[a${i}]`,
+        `[${i}:a:0]aformat=sample_rates=${merged.sampleRate}:channel_layouts=${layout}[a${i}]`,
     );
     const labels = sources.map((_, i) => `[a${i}]`).join('');
     args.push(

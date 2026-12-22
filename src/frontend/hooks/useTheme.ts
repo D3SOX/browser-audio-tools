@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Theme } from '../types';
+import { tryStorage } from '../utils/storage';
 
 const readStoredTheme = (): Theme | null => {
   if (typeof window === 'undefined') return null;
   const initial = (window as typeof window & { __INITIAL_THEME__?: Theme })
     .__INITIAL_THEME__;
-  const stored = localStorage.getItem('theme') as Theme | null;
+  const stored = tryStorage(() =>
+    localStorage.getItem('theme'),
+  ) as Theme | null;
   return stored ?? initial ?? null;
 };
 
@@ -69,7 +72,7 @@ export function useTheme() {
       const applyTheme = () => {
         document.documentElement.setAttribute('data-theme', nextResolved);
         setThemeState(next);
-        localStorage.setItem('theme', next);
+        tryStorage(() => localStorage.setItem('theme', next));
       };
 
       // Check for reduced motion or lack of API support

@@ -150,6 +150,7 @@ type Inspected = {
   bits_per_raw_sample?: string;
   sample_rate: string;
   channels: number;
+  channel_layout?: string;
   duration: string;
 };
 
@@ -241,6 +242,12 @@ await ffmpeg(
 );
 await ffmpeg(...'-i stereo.flac -c:a pcm_f32le float.wav'.split(' '));
 await ffmpeg(...'-i stereo.flac -ac 1 -t 1 mono.wav'.split(' '));
+// AC-3 calls its layout "5.1(side)", which some encoders don't take.
+await ffmpeg(
+  ...'-i stereo.flac -af pan=5.1(side)|FL=c0|FR=c1|FC=c0|LFE=c0|SL=c0|SR=c1 surround.ac3'.split(
+    ' ',
+  ),
+);
 
 const cover = [...(await load('cover.jpg'))];
 const VIDEO = '-f lavfi -i testsrc=d=4:s=64x64 -i stereo.flac -c:v mpeg4';
@@ -396,6 +403,19 @@ describe('convert', () => {
     expect((await inspect(data)).codec_name).toBe('mp3');
   });
 
+  test.each([
+    ['opus', 6],
+    ['ogg', 6],
+    ['aac', 6],
+    ['flac', 6],
+    ['mp3', 2],
+  ] as const)('converts surround to %s', async (format, channels) => {
+    for (const loudness of [null, -23]) {
+      const { data } = await convert('surround.ac3', format, { loudness });
+      expect((await inspect(data)).channels).toBe(channels);
+    }
+  });
+
   test('normalizes the loudness without changing the sample rate', async () => {
     const { data } = await convert('stereo.flac', 'flac', { loudness: -23 });
     expect(await getLoudness(data)).toBeCloseTo(-23, 0);
@@ -431,16 +451,48 @@ describe('noise', () => {
           durationSeconds: 1,
           noiseVolume: 0.05,
           noiseType,
+          format: 'source',
           bitrate: '192k',
           prependNoise,
         },
       );
       const info = await inspect(data);
-      expect(info).toMatchObject({ sample_rate: '44100', channels: 2 });
+      expect(info).toMatchObject({
+        codec_name: 'mp3',
+        sample_rate: '44100',
+        channels: 2,
+      });
       expect(Number(info.duration)).toBeCloseTo(5, 0);
       expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
     },
   );
+
+  test.each([
+    ['hires.flac', 'source', 'flac', 2],
+    ['surround.ac3', 'flac', 'flac', 6],
+    ['surround.ac3', 'opus', 'opus', 6],
+  ] as const)('writes %s as %s', async (name, format, codec, channels) => {
+    for (const prependNoise of [true, false]) {
+      const { data, filename } = await lib.addNoiseAndConcat(
+        await load(name),
+        name,
+        {
+          durationSeconds: 1,
+          noiseVolume: 0.05,
+          noiseType: 'pink',
+          format,
+          bitrate: '192k',
+          prependNoise,
+        },
+      );
+      expect(filename).toEndWith(`_noise.${codec}`);
+      expect(await inspect(data)).toMatchObject({
+        codec_name: codec,
+        channels,
+        ...(name === 'hires.flac' && { bits_per_raw_sample: '24' }),
+      });
+    }
+  });
 });
 
 describe('trim', () => {
@@ -548,6 +600,17 @@ test('finds silence between audio, but not at the start or end', async () => {
 });
 
 describe('merge', () => {
+  test('keeps surround', async () => {
+    const { data } = await lib.mergeAudio(
+      [
+        { data: await load('mono.wav'), filename: 'mono.wav' },
+        { data: await load('surround.ac3'), filename: 'surround.ac3' },
+      ],
+      { format: 'flac', bitrate: '320k' },
+    );
+    expect((await inspect(data)).channel_layout).toBe('5.1(side)');
+  });
+
   test('uses the best format of all files', async () => {
     const { data } = await lib.mergeAudio(
       [
@@ -695,6 +758,7 @@ describe('jobs', () => {
         durationSeconds: 1_000_000,
         noiseVolume: 0.05,
         noiseType: 'pink',
+        format: 'mp3',
         bitrate: '320k',
         prependNoise: false,
       },
