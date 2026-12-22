@@ -839,6 +839,104 @@ describe('retag', () => {
   });
 });
 
+describe('ReplayGain', () => {
+  const getGains = async (data: Uint8Array) => {
+    await Bun.write(join(fixtures, 'inspected'), data);
+    const { stdout } = Bun.spawnSync(
+      'ffprobe -v error -show_entries format_tags:stream_tags -of json inspected'.split(
+        ' ',
+      ),
+      { cwd: fixtures },
+    );
+    const { format, streams } = JSON.parse(stdout.toString());
+    return Object.fromEntries(
+      Object.entries({ ...format.tags, ...streams[0].tags }).filter(([key]) =>
+        /^(REPLAYGAIN|R128)_/.test(key),
+      ),
+    ) as Record<string, string>;
+  };
+
+  test.each(['mp3', 'flac', 'ogg', 'opus'])(
+    'is added to %s and removed again',
+    async (ext) => {
+      // Twice as loud as the tagged files, without their silence
+      await ffmpeg(...'-i stereo.flac -t 2 -af volume=2 loud.flac'.split(' '));
+      await ffmpeg(
+        ...'-i stereo.flac -i loud.flac -filter_complex concat=v=0:a=1 album.flac'.split(
+          ' ',
+        ),
+      );
+      const input = await load(`tagged.${ext}`);
+      const track = await lib.measureLoudness(input);
+      const album = lib.combineLoudness([
+        track,
+        await lib.measureLoudness(await load('loud.flac')),
+      ]);
+      const { data } = await lib.retagAudio(input, {}, 'keep', {
+        track,
+        album,
+      });
+      expect(await readTags(data, input.name)).toEqual({ tags: TAGS, cover });
+
+      const gains = await getGains(data);
+      const [trackLoudness, albumLoudness] = [
+        await getLoudness(await loadBytes('stereo.flac')),
+        await getLoudness(await loadBytes('album.flac')),
+      ];
+      expect(albumLoudness).toBeGreaterThan(trackLoudness + 2);
+      if (ext === 'opus') {
+        const { R128_TRACK_GAIN, R128_ALBUM_GAIN, ...rest } = gains;
+        expect(Number(R128_TRACK_GAIN) / 256).toBeCloseTo(
+          -23 - trackLoudness,
+          0,
+        );
+        expect(Number(R128_ALBUM_GAIN) / 256).toBeCloseTo(
+          -23 - albumLoudness,
+          0,
+        );
+        expect(rest).toEqual({});
+      } else {
+        const getNumber = (tag: string) => Number.parseFloat(gains[tag] ?? '');
+        expect(gains.REPLAYGAIN_TRACK_GAIN).toMatch(/^-?\d+\.\d\d dB$/);
+        expect(getNumber('REPLAYGAIN_TRACK_GAIN')).toBeCloseTo(
+          -18 - trackLoudness,
+          0,
+        );
+        expect(getNumber('REPLAYGAIN_ALBUM_GAIN')).toBeCloseTo(
+          -18 - albumLoudness,
+          0,
+        );
+        expect(getNumber('REPLAYGAIN_TRACK_PEAK')).toBeCloseTo(0.2, 1);
+        expect(getNumber('REPLAYGAIN_ALBUM_PEAK')).toBeCloseTo(0.4, 1);
+      }
+
+      const file = toFile(data, input.name);
+      const removed = await lib.retagAudio(file, {}, 'keep', 'remove');
+      expect(await getGains(removed.data)).toEqual({});
+      const louder = await lib.convertAudio(file, {
+        format: 'flac',
+        bitrate: '',
+        sampleRate: null,
+        channels: 'auto',
+        loudness: -14,
+      });
+      expect(await getGains(louder.data)).toEqual({});
+    },
+  );
+
+  test('leaves the volume of silence alone', async () => {
+    await ffmpeg(...'-f lavfi -i anullsrc=d=1 -c:a flac none.flac'.split(' '));
+    const input = await load('none.flac');
+    const track = await lib.measureLoudness(input);
+    const change = { track, album: null };
+    const { data } = await lib.retagAudio(input, {}, 'keep', change);
+    expect(await getGains(data)).toEqual({
+      REPLAYGAIN_TRACK_GAIN: '0.00 dB',
+      REPLAYGAIN_TRACK_PEAK: '0.000000',
+    });
+  });
+});
+
 describe('cover', () => {
   test('names the extracted file after its type', async () => {
     const tagged = await lib.retagAudio(

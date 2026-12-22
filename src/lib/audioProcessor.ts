@@ -460,6 +460,7 @@ export const FORMAT_CONFIG: Record<
     lossless: boolean;
     supportsCoverArt: boolean;
     supportsChapters: boolean;
+    supportsReplayGain: boolean;
     // Only combinations that are broadly supported in browsers.
     sampleRates: SampleRate[];
   }
@@ -472,6 +473,7 @@ export const FORMAT_CONFIG: Record<
     lossless: false,
     supportsCoverArt: true,
     supportsChapters: true,
+    supportsReplayGain: true,
     sampleRates: [44100, 48000],
   },
   aac: {
@@ -482,6 +484,8 @@ export const FORMAT_CONFIG: Record<
     lossless: false,
     supportsCoverArt: true,
     supportsChapters: true,
+    // FFmpeg can't write these tags to MP4 files.
+    supportsReplayGain: false,
     sampleRates: [44100, 48000, 96000],
   },
   opus: {
@@ -492,6 +496,7 @@ export const FORMAT_CONFIG: Record<
     lossless: false,
     supportsCoverArt: true,
     supportsChapters: true,
+    supportsReplayGain: true,
     sampleRates: [48000],
   },
   ogg: {
@@ -502,6 +507,7 @@ export const FORMAT_CONFIG: Record<
     lossless: false,
     supportsCoverArt: true,
     supportsChapters: true,
+    supportsReplayGain: true,
     sampleRates: [44100, 48000, 96000],
   },
   wav: {
@@ -512,6 +518,7 @@ export const FORMAT_CONFIG: Record<
     lossless: true,
     supportsCoverArt: false,
     supportsChapters: false,
+    supportsReplayGain: false,
     sampleRates: [44100, 48000, 96000],
   },
   flac: {
@@ -522,6 +529,7 @@ export const FORMAT_CONFIG: Record<
     lossless: true,
     supportsCoverArt: true,
     supportsChapters: false,
+    supportsReplayGain: true,
     sampleRates: [44100, 48000, 96000],
   },
   alac: {
@@ -532,6 +540,7 @@ export const FORMAT_CONFIG: Record<
     lossless: true,
     supportsCoverArt: true,
     supportsChapters: true,
+    supportsReplayGain: false,
     sampleRates: [44100, 48000, 96000],
   },
   aiff: {
@@ -542,6 +551,7 @@ export const FORMAT_CONFIG: Record<
     lossless: true,
     supportsCoverArt: true,
     supportsChapters: true,
+    supportsReplayGain: true,
     sampleRates: [44100, 48000, 96000],
   },
 };
@@ -1047,6 +1057,116 @@ export const TAGGABLE_FORMATS: Record<string, OutputFormat> = {
   opus: 'opus',
 };
 
+export interface Loudness {
+  /** Loudness in LUFS of the last 400 ms, for every 100 ms */
+  blocks: number[];
+  /** Highest sample, where 1 is full scale */
+  peak: number;
+}
+
+/** Measure how loud a file is, for its ReplayGain tags. */
+export function measureLoudness(
+  input: File,
+  { onProgress, signal }: JobOptions = {},
+): Promise<Loudness> {
+  return withFFmpeg(signal, async (ff, tempFile, addInput) => {
+    const inputPath = await addInput(input, input.name);
+    const print = (key: string, path: string) =>
+      `ametadata=mode=print:key=lavfi.r128.${key}:file=${path}`;
+    const [blocksPath, peaksPath] = [tempFile('txt'), tempFile('txt')];
+    await exec(
+      ff,
+      [
+        '-i',
+        inputPath,
+        '-map',
+        '0:a:0',
+        '-af',
+        `ebur128=metadata=1:peak=sample,${print('M', blocksPath)},${print('sample_peak', peaksPath)}`,
+        '-f',
+        'null',
+        '-',
+      ],
+      onProgress,
+    );
+    const readValues = async (path: string) =>
+      [...(await readText(ff, path)).matchAll(/=(\S+)$/gm)].map(([, value]) =>
+        Number(value),
+      );
+    return {
+      blocks: await readValues(blocksPath),
+      peak: (await readValues(peaksPath)).reduce((a, b) => Math.max(a, b), 0),
+    };
+  });
+}
+
+/** The loudness of files that are played as one, such as an album. */
+export const combineLoudness = (files: Loudness[]): Loudness => ({
+  blocks: files.flatMap(({ blocks }) => blocks),
+  peak: files.reduce((peak, file) => Math.max(peak, file.peak), 0),
+});
+
+/**
+ * Integrated loudness in LUFS as defined by ITU-R BS.1770, which leaves out
+ * silent and very quiet parts. Null for silence.
+ */
+function getIntegratedLoudness(blocks: number[]): number | null {
+  const getAverage = (values: number[]) =>
+    10 *
+    Math.log10(
+      values.reduce((sum, value) => sum + 10 ** (value / 10), 0) /
+        values.length,
+    );
+  const audible = blocks.filter((block) => block > -70);
+  if (audible.length === 0) return null;
+  const threshold = getAverage(audible) - 10;
+  return getAverage(audible.filter((block) => block > threshold));
+}
+
+/** New values for the ReplayGain tags, or what to do with the current ones. */
+export type ReplayGainChange =
+  { track: Loudness; album: Loudness | null } | 'keep' | 'remove';
+
+function getReplayGainTags(
+  format: OutputFormat,
+  change: ReplayGainChange,
+): Record<string, string> {
+  if (change === 'keep') return {};
+  const tags: Record<string, string> = {};
+  for (const scope of ['track', 'album'] as const) {
+    const names = {
+      r128: `R128_${scope.toUpperCase()}_GAIN`,
+      gain: `REPLAYGAIN_${scope.toUpperCase()}_GAIN`,
+      peak: `REPLAYGAIN_${scope.toUpperCase()}_PEAK`,
+    };
+    const loudness = change === 'remove' ? null : change[scope];
+    if (change !== 'remove' && !loudness) continue;
+    for (const name of Object.values(names)) tags[name] = '';
+    if (!loudness) continue;
+
+    const integrated = getIntegratedLoudness(loudness.blocks);
+    const getGain = (target: number) =>
+      integrated === null ? 0 : target - integrated;
+    if (format === 'opus') {
+      // RFC 7845 defines own tags, in 1/256 dB and with another target.
+      tags[names.r128] = String(Math.round(getGain(-23) * 256));
+    } else {
+      tags[names.gain] = `${getGain(-18).toFixed(2)} dB`;
+      tags[names.peak] = loudness.peak.toFixed(6);
+    }
+  }
+  return tags;
+}
+
+const setReplayGainArgs = (
+  format: OutputFormat,
+  change: ReplayGainChange,
+): string[] =>
+  Object.entries(getReplayGainTags(format, change)).flatMap(([tag, value]) => [
+    isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
+    `${tag}=${value}`,
+  ]);
+
 /** A new image, or what to do with the current one. */
 export type CoverChange<Image> = Image | 'keep' | 'remove';
 
@@ -1058,6 +1178,7 @@ export function retagAudio(
   input: File,
   metadata: Partial<ID3Metadata>,
   cover: CoverChange<Blob>,
+  replayGain: ReplayGainChange = 'keep',
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
   const extension = getExtension(input.name);
@@ -1094,6 +1215,7 @@ export function retagAudio(
         metadata,
         isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
       ),
+      ...setReplayGainArgs(format, replayGain),
     );
     if (format === 'mp3') args.push('-id3v2_version', '3');
     args.push('-y', outputPath);
@@ -1281,6 +1403,8 @@ export function convertAudio(
       ),
       ...tagsArgs,
       ...keepChaptersArgs(format, source),
+      // Players would change the volume a second time.
+      ...(loudness === null ? [] : setReplayGainArgs(format, 'remove')),
       ...(format === 'mp3' ? ['-id3v2_version', '3'] : []),
       '-y',
       outputPath,

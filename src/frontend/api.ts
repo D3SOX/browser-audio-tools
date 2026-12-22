@@ -12,6 +12,7 @@ import {
   mergeAudio as mergeAudioLib,
   type NoiseOptions,
   type ProcessResult,
+  type ReplayGainChange,
   readTags as readTagsLib,
   retagAudio as retagAudioLib,
   type Trim,
@@ -35,10 +36,12 @@ export type {
   TrimOptions,
 } from '../lib/audioProcessor';
 export {
+  combineLoudness,
   FORMAT_CONFIG,
   findSilences,
   guessOutputFormat,
   guessTrimOutput,
+  measureLoudness,
   readChapters,
   TAGGABLE_FORMATS,
   VIDEO_EXTENSIONS,
@@ -116,9 +119,10 @@ export async function retagAudio(
   file: File,
   tags: Partial<ID3Metadata>,
   cover: CoverChange<Blob>,
+  replayGain: ReplayGainChange,
   job?: JobOptions,
 ): Promise<FileResult> {
-  return toFileResult(await retagAudioLib(file, tags, cover, job));
+  return toFileResult(await retagAudioLib(file, tags, cover, replayGain, job));
 }
 
 /** Load a file once to cut any number of parts out of it. */
