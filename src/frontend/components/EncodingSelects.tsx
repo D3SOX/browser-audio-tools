@@ -42,23 +42,20 @@ export function FormatSelect<T extends string = never>({
   );
 }
 
-type BitrateSelectProps<T extends string | null> = {
-  value: T;
-  onChange: (value: T | string) => void;
-  /** Offers the encoder's default, which has the value null. */
-  defaultOption?: { value: T; label: string };
+type BitrateSelectProps = {
+  value: string;
+  onChange: (value: string) => void;
   /** Disables the field and explains why. */
   disabledReason?: string | false;
 };
 
-export function BitrateSelect<T extends string | null>({
+export function BitrateSelect({
   value,
   onChange,
-  defaultOption,
   disabledReason,
-}: BitrateSelectProps<T>) {
+}: BitrateSelectProps) {
   return (
-    <Select<T | string>
+    <Select
       label={
         <>
           <span>Bitrate</span>
@@ -75,13 +72,7 @@ export function BitrateSelect<T extends string | null>({
         </>
       }
       value={value}
-      groups={[
-        {
-          options: defaultOption
-            ? [defaultOption, ...BITRATE_OPTIONS]
-            : BITRATE_OPTIONS,
-        },
-      ]}
+      groups={[{ options: BITRATE_OPTIONS }]}
       onChange={onChange}
       disabled={!!disabledReason}
     />

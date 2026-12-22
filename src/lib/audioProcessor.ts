@@ -433,7 +433,7 @@ export type Channels = 1 | 2 | 'auto';
 
 export interface GenericConvertOptions {
   format: OutputFormat;
-  bitrate: string | null; // e.g., "128k", "192k", "320k" (null = encoder default, ignored for lossless)
+  bitrate: string; // e.g., "128k", "192k", "320k" (ignored for lossless)
   sampleRate: SampleRate | null; // null = preserve original
   channels: Channels;
   loudness: number | null; // target in LUFS (e.g., -14), null = keep volume
@@ -557,14 +557,14 @@ function getAudioCodec(
   return `pcm_s${bits > 24 ? 32 : bits > 16 ? 24 : 16}${endian}`;
 }
 
-/** Codec and bitrate arguments. A null bitrate uses the encoder's default. */
+/** Codec and bitrate arguments. */
 function encoderArgs(
   format: OutputFormat,
   source: Pick<AudioInfo, 'bitDepth' | 'isFloat' | 'channels'>,
-  bitrate: string | null,
+  bitrate: string,
 ): string[] {
   const args = ['-c:a', getAudioCodec(format, source)];
-  if (!FORMAT_CONFIG[format].lossless && bitrate) {
+  if (!FORMAT_CONFIG[format].lossless) {
     const kbps = Number.parseInt(bitrate, 10);
     if (format === 'ogg') {
       // Vorbis rejects some bitrate and channel combinations, so use its

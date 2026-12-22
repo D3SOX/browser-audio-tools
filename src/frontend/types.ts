@@ -43,6 +43,8 @@ export const EMPTY_TAGS: ID3Metadata = {
   genre: '',
 };
 
+export const DEFAULT_BITRATE = '320k';
+
 /** Every tool resets by being mounted again, which the app does in onReset. */
 export type ToolProps = {
   onReset: () => void;

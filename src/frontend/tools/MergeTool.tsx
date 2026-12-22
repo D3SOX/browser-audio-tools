@@ -5,10 +5,13 @@ import { BitrateSelect, FormatSelect } from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
 import { useJob } from '../hooks/useJob';
-import type { ToolProps } from '../types';
+import { DEFAULT_BITRATE, type ToolProps } from '../types';
 import { formatSize } from '../utils/formatSize';
 
-const DEFAULT_OPTIONS: MergeOptions = { format: 'mp3', bitrate: '320k' };
+const DEFAULT_OPTIONS: MergeOptions = {
+  format: 'mp3',
+  bitrate: DEFAULT_BITRATE,
+};
 
 type Track = { id: number; file: File };
 

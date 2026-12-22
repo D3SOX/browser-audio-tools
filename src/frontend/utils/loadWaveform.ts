@@ -1,5 +1,6 @@
 import type WaveSurfer from 'wavesurfer.js';
 import { convertAudio } from '../api';
+import { DEFAULT_BITRATE } from '../types';
 
 function load(ws: WaveSurfer, url: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -33,7 +34,7 @@ export function loadWaveform(
         file,
         {
           format: 'wav',
-          bitrate: null,
+          bitrate: DEFAULT_BITRATE,
           sampleRate: null,
           channels: 'auto',
           loudness: null,

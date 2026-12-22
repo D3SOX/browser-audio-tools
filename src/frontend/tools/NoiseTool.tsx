@@ -8,13 +8,13 @@ import { Section } from '../components/Section';
 import { Select } from '../components/Select';
 import { Switch } from '../components/Switch';
 import { useJob } from '../hooks/useJob';
-import type { ToolProps } from '../types';
+import { DEFAULT_BITRATE, type ToolProps } from '../types';
 
 const DEFAULT_OPTIONS: NoiseOptions = {
   durationSeconds: 180,
   noiseVolume: 0.05,
   noiseType: 'pink',
-  bitrate: '192k',
+  bitrate: DEFAULT_BITRATE,
   prependNoise: false,
 };
 

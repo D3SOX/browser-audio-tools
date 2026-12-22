@@ -25,7 +25,7 @@ import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
 import { Select } from '../components/Select';
 import { useJob } from '../hooks/useJob';
-import type { ToolProps } from '../types';
+import { DEFAULT_BITRATE, type ToolProps } from '../types';
 import { loadWaveform } from '../utils/loadWaveform';
 import { splitFilename } from '../utils/splitFilename';
 
@@ -33,7 +33,7 @@ const DEFAULT_OPTIONS: TrimOptions = {
   startTime: 0,
   endTime: 0,
   format: 'source',
-  bitrate: '320k',
+  bitrate: DEFAULT_BITRATE,
   removeSilence: false,
   silenceThreshold: -50,
   silenceDuration: 0.5,

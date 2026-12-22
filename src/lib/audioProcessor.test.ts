@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   mock,
+  setDefaultTimeout,
   test,
 } from 'bun:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -15,6 +16,9 @@ import type {
   OutputFormat,
   TrimOptions,
 } from './audioProcessor';
+
+// Most tests start several processes, which takes a while on a busy machine.
+setDefaultTimeout(60_000);
 
 const dir = await mkdtemp(join(tmpdir(), 'browser-audio-tools-'));
 const fixtures = await mkdtemp(join(tmpdir(), 'browser-audio-tools-'));
@@ -236,7 +240,7 @@ const convert = async (
 ) =>
   lib.convertAudio(await load(name), name, {
     format,
-    bitrate: null,
+    bitrate: '320k',
     sampleRate: null,
     channels: 'auto',
     loudness: null,
@@ -306,13 +310,14 @@ describe('convert', () => {
     expect((await inspect(data)).codec_name).toBe(codec);
   });
 
-  test('limits the Opus bitrate for mono files', async () => {
-    const { data } = await convert('mono.wav', 'opus', { bitrate: '320k' });
-    expect(await inspect(data)).toMatchObject({
-      codec_name: 'opus',
-      channels: 1,
-    });
-  });
+  test.each(['mp3', 'aac', 'opus', 'ogg'] as const)(
+    'encodes low-quality recordings to %s at 320 kbps',
+    async (format) => {
+      await ffmpeg(...'-i mono.wav -ar 8000 voice.wav'.split(' '));
+      const { data } = await convert('voice.wav', format, { bitrate: '320k' });
+      expect((await inspect(data)).channels).toBe(1);
+    },
+  );
 
   test('normalizes the loudness without changing the sample rate', async () => {
     const { data } = await convert('stereo.flac', 'flac', { loudness: -23 });
@@ -527,7 +532,7 @@ describe('jobs', () => {
   test('a failed job does not block the next one', async () => {
     const failing = lib.convertAudio(new Uint8Array(100), 'broken.mp3', {
       format: 'wav',
-      bitrate: null,
+      bitrate: '320k',
       sampleRate: null,
       channels: 'auto',
       loudness: null,

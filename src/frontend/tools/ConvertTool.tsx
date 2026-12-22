@@ -17,11 +17,11 @@ import { FileList } from '../components/FileList';
 import { Section } from '../components/Section';
 import { Select } from '../components/Select';
 import { useJob } from '../hooks/useJob';
-import type { ToolProps } from '../types';
+import { DEFAULT_BITRATE, type ToolProps } from '../types';
 
 const DEFAULT_OPTIONS: GenericConvertOptions = {
   format: 'mp3',
-  bitrate: null,
+  bitrate: DEFAULT_BITRATE,
   sampleRate: null,
   channels: 'auto',
   loudness: null,
@@ -60,7 +60,7 @@ export function ConvertTool({ onReset }: ToolProps) {
       );
       const quality = lossless
         ? 'lossless'
-        : (options.bitrate ?? 'encoder default bitrate');
+        : `${Number.parseInt(options.bitrate, 10)} kbps`;
       return {
         result,
         status:
@@ -93,7 +93,6 @@ export function ConvertTool({ onReset }: ToolProps) {
           <BitrateSelect
             value={options.bitrate}
             onChange={(bitrate) => updateOptions({ bitrate })}
-            defaultOption={{ value: null, label: 'Encoder default' }}
             disabledReason={
               lossless && 'Bitrate is not applicable for lossless formats.'
             }
