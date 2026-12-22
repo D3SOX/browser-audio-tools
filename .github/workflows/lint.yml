@@ -52,6 +52,11 @@ jobs:
 
   browser-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,9 +69,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install browsers
-        run: bunx playwright install --with-deps --only-shell
+      - name: Install browser
+        run: bunx playwright install --with-deps --only-shell ${{ matrix.browser }}
 
       # Uses the real FFmpeg core, unlike the tests above
       - name: Run browser tests
-        run: bun run test:e2e
+        run: bun run test:e2e --project=${{ matrix.browser }}
