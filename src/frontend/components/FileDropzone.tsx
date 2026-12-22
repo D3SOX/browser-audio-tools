@@ -1,10 +1,12 @@
 import {
   type ChangeEvent,
   type DragEvent,
+  useContext,
   useEffect,
   useRef,
   useState,
 } from 'react';
+import { OpenedFilesContext } from '../openedFiles';
 import { FILE_KINDS, type FileKind } from '../utils/fileKinds';
 import { formatSize } from '../utils/formatSize';
 
@@ -49,8 +51,8 @@ export function FileDropzone({
   const { accept, matches, label: kindLabel } = FILE_KINDS[kind];
   const hasFiles = files.length > 0;
 
-  const addFiles = (fileList: FileList | null) => {
-    const selected = Array.from(fileList ?? []).slice(
+  const addFiles = (newFiles: Iterable<File> | null) => {
+    const selected = Array.from(newFiles ?? []).slice(
       0,
       multiple ? undefined : 1,
     );
@@ -72,6 +74,13 @@ export function FileDropzone({
     // Lets the same file be selected again.
     event.target.value = '';
   };
+
+  const openedFiles = useContext(OpenedFilesContext);
+  useEffect(() => {
+    if (secondary || !openedFiles) return;
+    openedFiles.onTake();
+    addFiles(openedFiles.files);
+  });
 
   // The main dropzone takes files dropped anywhere on the page. Otherwise the
   // browser would open them and leave the page.

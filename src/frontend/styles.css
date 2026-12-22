@@ -729,6 +729,10 @@ body::before {
   margin-top: 1rem;
 }
 
+.replay-gain {
+  margin-top: 1.25rem;
+}
+
 .tracklist textarea {
   display: block;
   resize: vertical;

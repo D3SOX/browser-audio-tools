@@ -65,6 +65,23 @@ export default defineConfig({
         background_color: '#0a0a0b',
         theme_color: '#0a0a0b',
         categories: ['music', 'utilities'],
+        // Lets the file manager open files with the installed app.
+        file_handlers: [
+          {
+            action: '/',
+            accept: {
+              'audio/mpeg': ['.mp3'],
+              'audio/flac': ['.flac'],
+              'audio/mp4': ['.m4a', '.m4b'],
+              'audio/aac': ['.aac'],
+              'audio/ogg': ['.ogg', '.oga', '.opus'],
+              'audio/wav': ['.wav'],
+              'audio/aiff': ['.aiff', '.aif'],
+            },
+          },
+        ],
+        // A new window keeps the files and results of the ones already open.
+        launch_handler: { client_mode: 'navigate-new' },
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },

@@ -315,13 +315,13 @@ export function RetagTool({ onReset }: ToolProps) {
             onChange={setReplayGain}
             disabled={gainFiles.length === 0}
           />
-          <p className="hint">
-            Lets players play all files, or albums, equally loud without
-            changing the audio.
-            {gainFiles.length < tracks.length &&
-              ' Not available for M4A and M4B files.'}
-          </p>
         </div>
+        <p className="hint">
+          Lets players play all files, or albums, equally loud without changing
+          the audio.
+          {gainFiles.length < tracks.length &&
+            ' Not available for M4A and M4B files.'}
+        </p>
       </Section>
 
       {isBatch && (

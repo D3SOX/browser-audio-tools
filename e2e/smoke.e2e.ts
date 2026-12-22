@@ -78,13 +78,13 @@ test('works offline after the first use', async ({
   });
   await chooseFile(page);
   await page.getByRole('button', { name: 'Cut at silences' }).click();
-  await expect(visible(page, '.file-list-item')).toHaveCount(2);
+  await expect(visible(page, '.part-list-item')).toHaveCount(2);
 
   await context.setOffline(true);
   await page.goto('/split');
   await chooseFile(page);
   await page.getByRole('button', { name: 'Cut at silences' }).click();
-  await expect(visible(page, '.file-list-item')).toHaveCount(2);
+  await expect(visible(page, '.part-list-item')).toHaveCount(2);
 
   const { name, data } = await run(page, 'Split file');
   expect(name).toBe('tone_split.zip');

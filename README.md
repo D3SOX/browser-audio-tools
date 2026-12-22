@@ -13,7 +13,8 @@ Client-side audio utilities built with Bun, Astro, and React. All processing run
 - Extract embedded cover art
 - Generate waveform images as PNG or SVG
 - Batch processing with ZIP output
-- Installable as an app that works offline
+- Add or remove ReplayGain tags
+- Installable as an app that works offline and, with Chromium-based browsers, opens files from the file manager
 
 ## Development
 

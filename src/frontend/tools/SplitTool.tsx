@@ -206,6 +206,9 @@ export function SplitTool({ onReset }: ToolProps) {
       const inside = tracks.filter(
         ({ start }) => start <= duration - MIN_PART_SECONDS,
       );
+      if (inside.length < 2) {
+        throw new Error('At least two tracks have to start within this file.');
+      }
       cutAtTracks(inside);
       setAlbumTags(album);
       const missing = tracks.length - inside.length;
