@@ -12,6 +12,9 @@ dist
 coverage
 *.lcov
 
+# Playwright
+test-results
+
 # logs
 logs
 _.log

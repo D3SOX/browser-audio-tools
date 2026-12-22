@@ -13,14 +13,15 @@ export function getTagFilename(tags: ID3Metadata): string | null {
 export function useOutputFilename(tags: ID3Metadata, defaultName: string) {
   const [customName, setCustomName] = useState<string | null>(null);
   const [fromTags, setFromTags] = useState(false);
-  const value = fromTags
-    ? (getTagFilename(tags) ?? defaultName)
-    : (customName ?? defaultName);
+  const tagName = getTagFilename(tags);
+  const value = (fromTags && tagName) || (customName ?? defaultName);
 
   return {
     value,
     /** The filename to use, also when the field was emptied. */
     name: value.trim() || defaultName,
+    /** Whether the tags have an artist and a title */
+    hasTagName: tagName !== null,
     fromTags,
     setFromTags,
     setCustomName,

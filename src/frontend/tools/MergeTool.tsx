@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import { FORMAT_CONFIG, type MergeOptions, mergeAudio } from '../api';
+import { ActionIcon } from '../components/ActionIcon';
 import { ActionsSection } from '../components/ActionsSection';
 import { BitrateSelect, FormatSelect } from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
 import { useJob } from '../hooks/useJob';
+import { useSettings } from '../hooks/useSettings';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
 import { formatSize } from '../utils/formatSize';
 
@@ -15,25 +17,11 @@ const DEFAULT_OPTIONS: MergeOptions = {
 
 type Track = { id: number; file: File };
 
-const ActionIcon = ({ path }: { path: string }) => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d={path} />
-  </svg>
-);
-
 export function MergeTool({ onReset }: ToolProps) {
   // The same file can be added more than once, so tracks need their own ids.
   const [tracks, setTracks] = useState<Track[]>([]);
   const nextIdRef = useRef(0);
-  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [options, updateOptions] = useSettings('merge', DEFAULT_OPTIONS);
   const job = useJob();
   const { label, lossless } = FORMAT_CONFIG[options.format];
 
@@ -131,11 +119,11 @@ export function MergeTool({ onReset }: ToolProps) {
         <div className="options-grid">
           <FormatSelect
             value={options.format}
-            onChange={(format) => setOptions((prev) => ({ ...prev, format }))}
+            onChange={(format) => updateOptions({ format })}
           />
           <BitrateSelect
             value={options.bitrate}
-            onChange={(bitrate) => setOptions((prev) => ({ ...prev, bitrate }))}
+            onChange={(bitrate) => updateOptions({ bitrate })}
             disabledReason={
               lossless && 'Bitrate is not applicable for lossless formats.'
             }

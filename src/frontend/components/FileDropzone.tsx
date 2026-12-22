@@ -1,8 +1,15 @@
-import { type ChangeEvent, type DragEvent, useRef, useState } from 'react';
+import {
+  type ChangeEvent,
+  type DragEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { FILE_KINDS, type FileKind } from '../utils/fileKinds';
 import { formatSize } from '../utils/formatSize';
 
-const AUDIO_HINT = 'Supports WAV, FLAC, AIFF, MP3, OGG, Opus, M4A, and more.';
+const AUDIO_HINT =
+  'Supports MP3, WAV, FLAC, M4A, OGG, Opus, AIFF, videos, and more.';
 
 type FileDropzoneProps = {
   label: string;
@@ -10,6 +17,8 @@ type FileDropzoneProps = {
   kind?: FileKind;
   multiple?: boolean;
   small?: boolean;
+  /** An extra dropzone only takes files dropped right on it. */
+  secondary?: boolean;
   cta?: string;
   hint?: string;
   /** Shown with the selected files when a new selection adds to them. */
@@ -25,6 +34,7 @@ export function FileDropzone({
   kind = 'audio',
   multiple = false,
   small = false,
+  secondary = false,
   cta = 'Click to browse or drag & drop',
   hint = multiple
     ? `${AUDIO_HINT} Select multiple files for batch processing.`
@@ -35,6 +45,7 @@ export function FileDropzone({
 }: FileDropzoneProps) {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const { accept, matches, label: kindLabel } = FILE_KINDS[kind];
   const hasFiles = files.length > 0;
 
@@ -61,10 +72,54 @@ export function FileDropzone({
     // Lets the same file be selected again.
     event.target.value = '';
   };
-  const handleDrop = (event: DragEvent) => {
-    event.preventDefault();
-    setDragOver(false);
-    addFiles(event.dataTransfer.files);
+
+  // The main dropzone takes files dropped anywhere on the page. Otherwise the
+  // browser would open them and leave the page.
+  useEffect(() => {
+    if (secondary) return;
+    const isTarget = (event: globalThis.DragEvent) =>
+      event.dataTransfer?.types.includes('Files') &&
+      // Tools that aren't open are hidden.
+      buttonRef.current?.checkVisibility();
+
+    const handleDragOver = (event: globalThis.DragEvent) => {
+      if (!isTarget(event)) return;
+      // A secondary dropzone has already handled it.
+      setDragOver(!event.defaultPrevented);
+      event.preventDefault();
+    };
+    const handleDragLeave = (event: globalThis.DragEvent) => {
+      // Without a related target, the pointer left the window.
+      if (!event.relatedTarget) setDragOver(false);
+    };
+    const handleDrop = (event: globalThis.DragEvent) => {
+      setDragOver(false);
+      if (!isTarget(event) || event.defaultPrevented) return;
+      event.preventDefault();
+      addFiles(event.dataTransfer?.files ?? null);
+    };
+
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleDrop);
+    return () => {
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('drop', handleDrop);
+    };
+  });
+
+  const secondaryDropProps = {
+    onDrop: (event: DragEvent) => {
+      event.preventDefault();
+      setDragOver(false);
+      addFiles(event.dataTransfer.files);
+    },
+    onDragOver: (event: DragEvent) => {
+      event.preventDefault();
+      setDragOver(true);
+    },
+    onDragLeave: () => setDragOver(false),
   };
 
   return (
@@ -78,16 +133,12 @@ export function FileDropzone({
         ref={inputRef}
       />
       <button
+        ref={buttonRef}
         type="button"
         className={`file-dropzone ${small ? 'file-dropzone-small' : ''} ${dragOver ? 'drag-over' : ''} ${hasFiles ? 'has-file' : ''}`}
         aria-label={label}
         onClick={() => inputRef.current?.click()}
-        onDrop={handleDrop}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragOver(true);
-        }}
-        onDragLeave={() => setDragOver(false)}
+        {...(secondary && secondaryDropProps)}
       >
         <div className="file-dropzone-label">
           <div className="file-icon">

@@ -1,14 +1,15 @@
 import type { ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import react from '@astrojs/react';
-import vercel from '@astrojs/vercel';
+import sitemap from '@astrojs/sitemap';
 import { AstroPWAIntegration } from '@vite-pwa/astro';
 import { defineConfig, fontProviders } from 'astro/config';
 import type { Connect, Plugin, ViteDevServer } from 'vite';
 
 const coiHeaders = {
   'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'credentialless',
+  // Safari doesn't support "credentialless".
+  'Cross-Origin-Embedder-Policy': 'require-corp',
 };
 
 function coiHeadersPlugin(): Plugin {
@@ -38,9 +39,14 @@ function coiHeadersPlugin(): Plugin {
 
 export default defineConfig({
   site: 'https://browser-audio-tools.d3sox.me',
-  adapter: vercel({}),
+  // Creates /trim.html instead of /trim/index.html, which the service worker
+  // also finds as /trim.
+  build: { format: 'file' },
+  trailingSlash: 'never',
+  server: { headers: coiHeaders },
   integrations: [
     react(),
+    sitemap(),
     AstroPWAIntegration({
       // BaseLayout registers the service worker. An update waits until all tabs
       // are closed, so it never drops loaded files or assets still in use.
@@ -51,7 +57,7 @@ export default defineConfig({
         name: 'Browser Audio Tools',
         short_name: 'Audio Tools',
         description:
-          'Convert, retag, trim, and visualize audio. Works offline, and files never leave your device.',
+          'Convert, retag, trim, split, and visualize audio. Works offline, and files never leave your device.',
         lang: 'en',
         start_url: '/',
         scope: '/',
@@ -72,7 +78,9 @@ export default defineConfig({
       },
       generateSW: {
         globPatterns: ['**/*.{js,css,html,woff2}'],
-        // There is only one page, so unknown URLs should still return a 404.
+        // The app stores the core that the browser needs itself.
+        globIgnores: ['**/ffmpeg-core*'],
+        // Unknown URLs should still return a 404.
         navigateFallback: null,
       },
     }),

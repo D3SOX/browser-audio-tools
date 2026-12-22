@@ -2,8 +2,15 @@ export function Footer() {
   return (
     <footer className="card-footer">
       <p className="footer-hint">
-        Runs entirely in your browser via ffmpeg.wasm. Files never leave your
-        device.
+        Runs entirely in your browser via{' '}
+        <a
+          href="https://github.com/ffmpegwasm/ffmpeg.wasm"
+          target="_blank"
+          rel="noreferrer"
+        >
+          ffmpeg.wasm
+        </a>
+        . Files never leave your device.
       </p>
       <p className="footer-hint footer-hint--spaced">
         Need broader file conversions? Try{' '}

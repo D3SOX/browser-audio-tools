@@ -1,206 +1,220 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import WaveSurfer from 'wavesurfer.js';
-import type { FileResult } from '../api';
+import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { ActionsSection } from '../components/ActionsSection';
 import { Checkbox } from '../components/Checkbox';
 import { FileDropzone } from '../components/FileDropzone';
 import { Section } from '../components/Section';
+import { Select } from '../components/Select';
 import { useJob } from '../hooks/useJob';
+import { useSettings } from '../hooks/useSettings';
 import type { ToolProps } from '../types';
-import { loadWaveform } from '../utils/loadWaveform';
 import { splitFilename } from '../utils/splitFilename';
+import {
+  createWaveformPng,
+  createWaveformSvg,
+  decodeAudio,
+  getWaveformPath,
+  type WaveformStyle,
+} from '../utils/waveformImage';
+
+type Settings = WaveformStyle & { format: 'png' | 'svg' };
+
+const DEFAULT_SETTINGS: Settings = {
+  format: 'png',
+  width: 1600,
+  height: 400,
+  waveColor: '#818cf8',
+  backgroundColor: '#000000',
+  backgroundOpacity: 0,
+  barWidth: 4,
+  barGap: 2,
+  amplitude: 1,
+  normalize: true,
+};
+
+const MIN_SIZE = 16;
+const MAX_SIZE = 8000;
+
+const WAVE_COLORS = [
+  '#818cf8',
+  '#f43f5e',
+  '#22c55e',
+  '#f59e0b',
+  '#06b6d4',
+  '#ec4899',
+  '#ffffff',
+  '#000000',
+];
+const BACKGROUND_COLORS = [
+  '#000000',
+  '#1e1b4b',
+  '#0f172a',
+  '#18181b',
+  '#1c1917',
+  '#0c4a6e',
+  '#4c1d95',
+  '#ffffff',
+];
+
+const isValidSize = (size: number) => size >= MIN_SIZE && size <= MAX_SIZE;
+
+type ColorPickerProps = {
+  label: string;
+  value: string;
+  presets: string[];
+  onChange: (color: string) => void;
+};
+
+function ColorPicker({ label, value, presets, onChange }: ColorPickerProps) {
+  const id = useId();
+  return (
+    <div className="color-picker-group">
+      <label htmlFor={id}>{label}</label>
+      <div className="color-input-wrapper">
+        <input
+          type="color"
+          id={id}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="color-input"
+        />
+        <input
+          type="text"
+          aria-label={`${label} as text`}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="color-text-input"
+        />
+      </div>
+      <div className="color-presets">
+        {presets.map((color) => (
+          <button
+            key={color}
+            type="button"
+            className={`color-preset-btn ${value === color ? 'active' : ''}`}
+            style={{ backgroundColor: color }}
+            onClick={() => onChange(color)}
+            title={color}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+type SliderProps = {
+  label: ReactNode;
+  className?: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (value: number) => void;
+};
+
+function Slider({ label, className = '', onChange, ...props }: SliderProps) {
+  const id = useId();
+  return (
+    <div className={`slider-group ${className}`}>
+      <label htmlFor={id}>{label}</label>
+      <input
+        type="range"
+        id={id}
+        onChange={(e) => onChange(Number(e.target.value))}
+        {...props}
+      />
+    </div>
+  );
+}
 
 export function VisualizeTool({ onReset }: ToolProps) {
   const [file, setFile] = useState<File | null>(null);
-  const job = useJob();
-  const waveformRef = useRef<HTMLDivElement>(null);
-  const wavesurferRef = useRef<WaveSurfer | null>(null);
-  const waveColorId = useId();
-  const backgroundColorId = useId();
-  const backgroundOpacityId = useId();
-  const barWidthId = useId();
-  const barGapId = useId();
-  const barHeightId = useId();
-  const [isLoading, setIsLoading] = useState(false);
+  const [channels, setChannels] = useState<Float32Array[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [settings, updateSettings] = useSettings('visualize', DEFAULT_SETTINGS);
+  const job = useJob();
+  const widthId = useId();
+  const heightId = useId();
+  const { width, height, barWidth, barGap, amplitude, normalize } = settings;
+  const { backgroundColor, backgroundOpacity, waveColor } = settings;
+  const hasValidSize = isValidSize(width) && isValidSize(height);
 
-  // Color options
-  const [waveColor, setWaveColor] = useState('#818cf8');
-  const [backgroundColor, setBackgroundColor] = useState('#000000');
-  const [backgroundOpacity, setBackgroundOpacity] = useState(0); // 0 = fully transparent, 100 = fully opaque
-
-  // Predefined color palettes
-  const waveColorPresets = [
-    '#818cf8',
-    '#f43f5e',
-    '#22c55e',
-    '#f59e0b',
-    '#06b6d4',
-    '#ec4899',
-    '#ffffff',
-    '#000000',
-  ];
-  const bgColorPresets = [
-    '#000000',
-    '#1e1b4b',
-    '#0f172a',
-    '#18181b',
-    '#1c1917',
-    '#0c4a6e',
-    '#4c1d95',
-    '#ffffff',
-  ];
-
-  // Waveform style options
-  const [barWidth, setBarWidth] = useState(2);
-  const [barGap, setBarGap] = useState(1);
-  const [barHeight, setBarHeight] = useState(1); // Amplitude multiplier
-  const [normalize, setNormalize] = useState(true);
-
-  // Refs to capture initial values for WaveSurfer creation
-  const waveColorRef = useRef(waveColor);
-  const normalizeRef = useRef(normalize);
-  const barWidthRef = useRef(barWidth);
-  const barGapRef = useRef(barGap);
-  const barHeightRef = useRef(barHeight);
-
-  // Keep refs in sync with state
   useEffect(() => {
-    waveColorRef.current = waveColor;
-  }, [waveColor]);
-  useEffect(() => {
-    normalizeRef.current = normalize;
-  }, [normalize]);
-  useEffect(() => {
-    barWidthRef.current = barWidth;
-  }, [barWidth]);
-  useEffect(() => {
-    barGapRef.current = barGap;
-  }, [barGap]);
-  useEffect(() => {
-    barHeightRef.current = barHeight;
-  }, [barHeight]);
-
-  // Initialize WaveSurfer when file changes
-  useEffect(() => {
-    if (!file || !waveformRef.current) return;
-
-    setIsLoading(true);
+    if (!file) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setChannels(null);
     setLoadError(null);
-
-    // Create WaveSurfer instance
-    const ws = WaveSurfer.create({
-      container: waveformRef.current,
-      waveColor: waveColorRef.current,
-      progressColor: waveColorRef.current,
-      cursorWidth: 0,
-      height: 200,
-      normalize: normalizeRef.current,
-      barWidth: barWidthRef.current,
-      barGap: barGapRef.current,
-      barRadius: Math.min(barWidthRef.current, 4),
-      barHeight: barHeightRef.current,
-      interact: false,
-    });
-
-    wavesurferRef.current = ws;
-
-    ws.on('ready', () => {
-      setIsLoading(false);
-    });
-
-    const stopLoading = loadWaveform(ws, file, (message) => {
-      setIsLoading(false);
-      setLoadError(message);
-    });
-
-    return () => {
-      stopLoading();
-      ws.destroy();
-      wavesurferRef.current = null;
-    };
+    decodeAudio(file, signal).then(
+      (audio) => {
+        if (signal.aborted) return;
+        setChannels(
+          Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) =>
+            audio.getChannelData(i),
+          ),
+        );
+      },
+      (error) => {
+        if (signal.aborted) return;
+        console.error('Failed to load waveform:', error);
+        setLoadError(
+          'Could not load this file. It may be damaged or have no audio.',
+        );
+      },
+    );
+    return () => controller.abort();
   }, [file]);
 
-  // Update WaveSurfer options when style settings change
-  useEffect(() => {
-    if (!wavesurferRef.current) return;
-
-    wavesurferRef.current.setOptions({
-      waveColor,
-      progressColor: waveColor,
-      normalize,
+  const path = useMemo(
+    () =>
+      channels && hasValidSize
+        ? getWaveformPath(channels, {
+            width,
+            height,
+            barWidth,
+            barGap,
+            amplitude,
+            normalize,
+          })
+        : null,
+    [
+      channels,
+      hasValidSize,
+      width,
+      height,
       barWidth,
       barGap,
-      barRadius: Math.min(barWidth, 4),
-      barHeight,
-    });
-  }, [waveColor, normalize, barWidth, barGap, barHeight]);
-
-  const exportToPng = async (): Promise<FileResult> => {
-    if (loadError) {
-      throw new Error(loadError);
-    }
-    if (!wavesurferRef.current || isLoading) {
-      throw new Error('The waveform is still loading. Try again in a moment.');
-    }
-
-    // Use WaveSurfer's built-in exportImage method
-    const dataUrls = await wavesurferRef.current.exportImage(
-      'image/png',
-      1,
-      'dataURL',
-    );
-    const [firstUrl] = dataUrls ?? [];
-    if (!firstUrl) {
-      throw new Error('Failed to export waveform image');
-    }
-
-    // Convert data URL to blob
-    const response = await fetch(firstUrl);
-    const waveformBlob = await response.blob();
-    const waveformImg = await createImageBitmap(waveformBlob);
-
-    // Create canvas
-    const canvas = document.createElement('canvas');
-    canvas.width = waveformImg.width;
-    canvas.height = waveformImg.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Could not get canvas context');
-    }
-
-    // Draw background with opacity
-    if (backgroundOpacity > 0) {
-      ctx.globalAlpha = backgroundOpacity / 100;
-      ctx.fillStyle = backgroundColor;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.globalAlpha = 1;
-    }
-
-    // Draw waveform on top
-    ctx.drawImage(waveformImg, 0, 0);
-
-    // Convert to blob
-    return new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error('Failed to create PNG blob'));
-          return;
-        }
-        const { base } = splitFilename(file?.name ?? 'audio');
-        resolve({ blob, filename: `${base}-waveform.png` });
-      }, 'image/png');
-    });
-  };
+      amplitude,
+      normalize,
+    ],
+  );
 
   const submit = () => {
     if (!file) {
       job.showError('Please choose an audio file to visualize.');
       return;
     }
+    if (!hasValidSize) {
+      job.showError(
+        `Width and height have to be between ${MIN_SIZE} and ${MAX_SIZE} pixels.`,
+      );
+      return;
+    }
+    if (!path) {
+      job.showError(
+        loadError ?? 'The waveform is still loading. Try again in a moment.',
+      );
+      return;
+    }
+    const { format } = settings;
     job.run(async () => ({
-      result: await exportToPng(),
-      status: 'Waveform PNG generated. Ready to download.',
+      result: {
+        blob:
+          format === 'svg'
+            ? createWaveformSvg(path, settings)
+            : await createWaveformPng(path, settings),
+        filename: `${splitFilename(file.name).base}-waveform.${format}`,
+      },
+      status: `Waveform ${format.toUpperCase()} generated. Ready to download.`,
     }));
   };
 
@@ -222,127 +236,64 @@ export function VisualizeTool({ onReset }: ToolProps) {
         <Section title="Customize waveform">
           <div className="visualizer-options">
             <div className="color-picker-row">
-              <div className="color-picker-group">
-                <label htmlFor={waveColorId}>Wave color</label>
-                <div className="color-input-wrapper">
-                  <input
-                    type="color"
-                    id={waveColorId}
-                    value={waveColor}
-                    onChange={(e) => setWaveColor(e.target.value)}
-                    className="color-input"
-                  />
-                  <input
-                    type="text"
-                    value={waveColor}
-                    onChange={(e) => setWaveColor(e.target.value)}
-                    className="color-text-input"
-                    placeholder="#818cf8"
-                  />
-                </div>
-                <div className="color-presets">
-                  {waveColorPresets.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      className={`color-preset-btn ${waveColor === color ? 'active' : ''}`}
-                      style={{ backgroundColor: color }}
-                      onClick={() => setWaveColor(color)}
-                      title={color}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="color-picker-group">
-                <label htmlFor={backgroundColorId}>Background color</label>
-                <div className="color-input-wrapper">
-                  <input
-                    type="color"
-                    id={backgroundColorId}
-                    value={backgroundColor}
-                    onChange={(e) => setBackgroundColor(e.target.value)}
-                    className="color-input"
-                  />
-                  <input
-                    type="text"
-                    value={backgroundColor}
-                    onChange={(e) => setBackgroundColor(e.target.value)}
-                    className="color-text-input"
-                    placeholder="#1e1b4b"
-                  />
-                </div>
-                <div className="color-presets">
-                  {bgColorPresets.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      className={`color-preset-btn ${backgroundColor === color ? 'active' : ''}`}
-                      style={{ backgroundColor: color }}
-                      onClick={() => setBackgroundColor(color)}
-                      title={color}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="slider-group opacity-slider">
-                <label htmlFor={backgroundOpacityId}>
-                  <span>Background opacity</span>
-                  <span className="slider-value">{backgroundOpacity}%</span>
-                </label>
-                <input
-                  type="range"
-                  id={backgroundOpacityId}
-                  min="0"
-                  max="100"
-                  step="5"
-                  value={backgroundOpacity}
-                  onChange={(e) => setBackgroundOpacity(Number(e.target.value))}
-                />
-              </div>
+              <ColorPicker
+                label="Wave color"
+                value={waveColor}
+                presets={WAVE_COLORS}
+                onChange={(color) => updateSettings({ waveColor: color })}
+              />
+              <ColorPicker
+                label="Background color"
+                value={backgroundColor}
+                presets={BACKGROUND_COLORS}
+                onChange={(color) => updateSettings({ backgroundColor: color })}
+              />
+              <Slider
+                label={
+                  <>
+                    <span>Background opacity</span>
+                    <span className="slider-value">{backgroundOpacity}%</span>
+                  </>
+                }
+                className="opacity-slider"
+                min={0}
+                max={100}
+                step={5}
+                value={backgroundOpacity}
+                onChange={(value) =>
+                  updateSettings({ backgroundOpacity: value })
+                }
+              />
             </div>
 
             <div className="visualizer-sliders">
-              <div className="slider-group">
-                <label htmlFor={barWidthId}>Bar width: {barWidth}px</label>
-                <input
-                  type="range"
-                  id={barWidthId}
-                  min="1"
-                  max="10"
-                  step="1"
-                  value={barWidth}
-                  onChange={(e) => setBarWidth(Number(e.target.value))}
-                />
-              </div>
-              <div className="slider-group">
-                <label htmlFor={barGapId}>Bar gap: {barGap}px</label>
-                <input
-                  type="range"
-                  id={barGapId}
-                  min="0"
-                  max="5"
-                  step="1"
-                  value={barGap}
-                  onChange={(e) => setBarGap(Number(e.target.value))}
-                />
-              </div>
-              <div className="slider-group">
-                <label htmlFor={barHeightId}>
-                  Amplitude: {barHeight.toFixed(1)}x
-                </label>
-                <input
-                  type="range"
-                  id={barHeightId}
-                  min="0.5"
-                  max="3"
-                  step="0.1"
-                  value={barHeight}
-                  onChange={(e) => setBarHeight(Number(e.target.value))}
-                />
-              </div>
+              <Slider
+                label={`Bar width: ${barWidth}px`}
+                min={1}
+                max={20}
+                value={barWidth}
+                onChange={(value) => updateSettings({ barWidth: value })}
+              />
+              <Slider
+                label={`Bar gap: ${barGap}px`}
+                min={0}
+                max={10}
+                value={barGap}
+                onChange={(value) => updateSettings({ barGap: value })}
+              />
+              <Slider
+                label={`Amplitude: ${amplitude.toFixed(1)}x`}
+                min={0.5}
+                max={3}
+                step={0.1}
+                value={amplitude}
+                onChange={(value) => updateSettings({ amplitude: value })}
+              />
               <Checkbox
                 checked={normalize}
-                onChange={(e) => setNormalize(e.target.checked)}
+                onChange={(e) =>
+                  updateSettings({ normalize: e.target.checked })
+                }
                 className="visualizer-checkbox"
               >
                 <span>Normalize</span>
@@ -350,33 +301,82 @@ export function VisualizeTool({ onReset }: ToolProps) {
             </div>
           </div>
 
-          <div
-            className="visualizer-preview-container"
-            style={{
-              backgroundColor:
-                backgroundOpacity === 0
-                  ? 'var(--dropzone-bg)'
-                  : `color-mix(in srgb, ${backgroundColor} ${backgroundOpacity}%, transparent)`,
-            }}
-          >
-            {isLoading && (
-              <div className="waveform-loading">
-                <span className="spinner" /> Loading waveform...
-              </div>
-            )}
-            {loadError && (
+          <div className="visualizer-preview-container">
+            {loadError ? (
               <div className="status-message error" role="alert">
                 {loadError}
               </div>
+            ) : (
+              !channels && (
+                <div className="waveform-loading">
+                  <span className="spinner" /> Loading waveform...
+                </div>
+              )
             )}
-            <div ref={waveformRef} className="waveform visualizer-waveform" />
+            {path && (
+              <svg
+                viewBox={`0 0 ${width} ${height}`}
+                role="img"
+                aria-label="Preview of the waveform"
+              >
+                <rect
+                  width={width}
+                  height={height}
+                  fill={backgroundColor}
+                  fillOpacity={backgroundOpacity / 100}
+                />
+                <path d={path} fill={waveColor} />
+              </svg>
+            )}
+          </div>
+
+          <div className="options-grid visualizer-output">
+            <Select
+              label="Image format"
+              value={settings.format}
+              groups={[
+                {
+                  options: [
+                    { value: 'png', label: 'PNG' },
+                    { value: 'svg', label: 'SVG' },
+                  ],
+                },
+              ]}
+              onChange={(format) => updateSettings({ format })}
+            />
+            <div className="input-group">
+              <label htmlFor={widthId}>Width (pixels)</label>
+              <input
+                id={widthId}
+                type="number"
+                min={MIN_SIZE}
+                max={MAX_SIZE}
+                value={width || ''}
+                onChange={(e) =>
+                  updateSettings({ width: Math.round(Number(e.target.value)) })
+                }
+              />
+            </div>
+            <div className="input-group">
+              <label htmlFor={heightId}>Height (pixels)</label>
+              <input
+                id={heightId}
+                type="number"
+                min={MIN_SIZE}
+                max={MAX_SIZE}
+                value={height || ''}
+                onChange={(e) =>
+                  updateSettings({ height: Math.round(Number(e.target.value)) })
+                }
+              />
+            </div>
           </div>
         </Section>
       )}
 
       <ActionsSection
         job={job}
-        submitLabel="Generate PNG"
+        submitLabel={`Generate ${settings.format.toUpperCase()}`}
         onSubmit={submit}
         onReset={onReset}
       />

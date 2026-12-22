@@ -1,12 +1,15 @@
 ---
 import { Font } from 'astro:assets';
+import { SITE_NAME } from '../frontend/operations';
 
 const {
-  title = 'Browser Audio Tools',
-  description = 'Client-side audio utilities: convert, retag, trim, visualize, and more directly in your browser.',
+  title = SITE_NAME,
+  description = 'Client-side audio utilities: convert, retag, trim, split, visualize, and more directly in your browser.',
 } = Astro.props;
 const ogImage = new URL('/og-image.png', Astro.site).href;
-const canonicalUrl = new URL(Astro.url.pathname, Astro.site).href;
+// The build adds ".html", which the host redirects to the path without it.
+const path = Astro.url.pathname.replace(/\.html$/, '');
+const canonicalUrl = new URL(path, Astro.site).href;
 ---
 
 <!doctype html>
@@ -26,7 +29,7 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site).href;
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonicalUrl} />
     <link rel="canonical" href={canonicalUrl} />
-    <meta property="og:site_name" content="Browser Audio Tools" />
+    <meta property="og:site_name" content={SITE_NAME} />
     <meta property="og:locale" content="en_US" />
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:width" content="1200" />

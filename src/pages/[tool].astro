@@ -1,0 +1,9 @@
+---
+import { OPERATION_NAMES, type Operation } from '../frontend/operations';
+import ToolPage from '../layouts/ToolPage.astro';
+
+export const getStaticPaths = () =>
+  OPERATION_NAMES.map((tool) => ({ params: { tool } }));
+---
+
+<ToolPage operation={Astro.params.tool as Operation} />

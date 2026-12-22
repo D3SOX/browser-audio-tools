@@ -4,14 +4,14 @@ Client-side audio utilities built with Bun, Astro, and React. All processing run
 
 ## Features
 
-- Convert audio formats, with optional loudness normalization
+- Convert audio and video files, with optional loudness normalization and tag editing
 - Trim audio with optional fades and silence removal
+- Split a file at silent parts or any position
 - Merge several files into one
 - Edit tags and cover art of MP3, FLAC, M4A, OGG, and Opus files, one by one or as an album
-- Retag WAV into MP3
 - Add noise + concat
 - Extract embedded cover art
-- Generate waveform PNGs
+- Generate waveform images as PNG or SVG
 - Batch processing with ZIP output
 - Installable as an app that works offline
 
@@ -28,8 +28,8 @@ bun run dev
 bun run build
 ```
 
-`bun test` needs `ffmpeg` and `ffprobe` on your `PATH`.
+`bun test` needs `ffmpeg` and `ffprobe` on your `PATH`. `bun run test:e2e` runs the production build with the real FFmpeg core and needs the browsers from `bunx playwright install`.
 
 ## License
 
-[AGPL-3.0-or-later](./LICENSE)
+[AGPL-3.0-or-later](./LICENSE). The build includes the FFmpeg core of [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm), which is licensed under GPL-2.0-or-later.

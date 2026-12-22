@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://browser-audio-tools.d3sox.me/sitemap-index.xml

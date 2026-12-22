@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["astro/client", "bun", "dom-view-transitions"]
   },
-  "include": ["src", "scripts", "astro.config.ts"]
+  "include": ["src", "e2e", "astro.config.ts", "playwright.config.ts"]
 }
