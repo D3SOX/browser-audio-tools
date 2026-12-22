@@ -11,6 +11,7 @@ Client-side audio utilities built with Bun, Astro, and React. All processing run
 - Trim audio with optional silence removal
 - Generate waveform PNGs
 - Batch processing with ZIP output
+- Installable as an app that works offline
 
 ## Development
 

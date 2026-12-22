@@ -2,7 +2,8 @@ import type { ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import react from '@astrojs/react';
 import vercel from '@astrojs/vercel';
-import { defineConfig } from 'astro/config';
+import { AstroPWAIntegration } from '@vite-pwa/astro';
+import { defineConfig, fontProviders } from 'astro/config';
 import type { Connect, Plugin, ViteDevServer } from 'vite';
 
 const coiHeaders = {
@@ -38,7 +39,65 @@ function coiHeadersPlugin(): Plugin {
 export default defineConfig({
   site: 'https://browser-audio-tools.d3sox.me',
   adapter: vercel({}),
-  integrations: [react()],
+  integrations: [
+    react(),
+    AstroPWAIntegration({
+      // BaseLayout registers the service worker. An update waits until all tabs
+      // are closed, so it never drops loaded files or assets still in use.
+      injectRegister: false,
+      registerType: 'prompt',
+      manifest: {
+        id: '/',
+        name: 'Browser Audio Tools',
+        short_name: 'Audio Tools',
+        description:
+          'Convert, retag, trim, and visualize audio. Works offline, and files never leave your device.',
+        lang: 'en',
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#0a0a0b',
+        theme_color: '#0a0a0b',
+        categories: ['music', 'utilities'],
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          {
+            src: '/icon-maskable-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      generateSW: {
+        globPatterns: ['**/*.{js,css,html,woff2}'],
+        // There is only one page, so unknown URLs should still return a 404.
+        navigateFallback: null,
+      },
+    }),
+  ],
+  // Downloaded at build time and self-hosted, so they also work offline.
+  fonts: [
+    {
+      provider: fontProviders.bunny(),
+      name: 'Manrope',
+      cssVariable: '--font-manrope',
+      weights: [400, 500, 600, 700, 800],
+      styles: ['normal'],
+      subsets: ['latin', 'latin-ext'],
+      fallbacks: ['system-ui', '-apple-system', 'sans-serif'],
+    },
+    {
+      provider: fontProviders.bunny(),
+      name: 'IBM Plex Mono',
+      cssVariable: '--font-ibm-plex-mono',
+      weights: [400, 500, 600, 700],
+      styles: ['normal'],
+      subsets: ['latin', 'latin-ext'],
+      fallbacks: ['SF Mono', 'Monaco', 'monospace'],
+    },
+  ],
   vite: {
     plugins: [coiHeadersPlugin()],
     resolve: {

@@ -79,8 +79,8 @@
   --shadow-glow: 0 0 40px var(--accent-glow);
   
   /* Typography */
-  --font-display: 'Manrope', system-ui, -apple-system, sans-serif;
-  --font-mono: 'IBM Plex Mono', 'SF Mono', 'Monaco', monospace;
+  --font-display: var(--font-manrope);
+  --font-mono: var(--font-ibm-plex-mono);
   
   /* Transitions */
   --transition-fast: 0.15s ease;

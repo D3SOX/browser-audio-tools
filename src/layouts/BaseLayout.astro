@@ -1,4 +1,6 @@
 ---
+import { Font } from 'astro:assets';
+
 const {
   title = 'Browser Audio Tools',
   description = 'Client-side audio utilities: convert, retag, trim, visualize, and more directly in your browser.',
@@ -48,11 +50,13 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site).href;
       })();
     </script>
     <meta name="color-scheme" content="light dark" />
-    <link rel="preconnect" href="https://fonts.bunny.net" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.bunny.net/css?family=manrope:400,500,600,700,800|ibm-plex-mono:400,500,600,700"
-    />
+    <Font cssVariable="--font-manrope" />
+    <Font cssVariable="--font-ibm-plex-mono" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      import '../frontend/pwa';
+    </script>
     <slot name="head" />
   </head>
   <body>

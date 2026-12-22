@@ -33,6 +33,9 @@ const CORES = {
   },
 } as const;
 
+const CORE_CACHE_PREFIX = 'ffmpeg-core-';
+const CORE_CACHE = `${CORE_CACHE_PREFIX}${CORE_VERSION}`;
+
 let ffmpeg: FFmpeg | null = null;
 let loadPromise: Promise<void> | null = null;
 let jobQueue: Promise<unknown> = Promise.resolve();
@@ -71,8 +74,58 @@ function selectCore(): {
 function translateFFmpegLoadError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
   return new Error(
-    `FFmpeg failed to load. A content or privacy blocker may be blocking blob: scripts. Try disabling blockers for this site or use a different browser. Error: ${message}`,
+    `FFmpeg failed to load. Its first use needs an internet connection. If you are online, a content or privacy blocker may be blocking blob: scripts. Try disabling blockers for this site or use a different browser. Error: ${message}`,
   );
+}
+
+/** Open the cache for the core files and delete those of older versions. */
+async function openCoreCache(): Promise<Cache | null> {
+  try {
+    const names = await caches.keys();
+    await Promise.all(
+      names
+        .filter(
+          (name) => name.startsWith(CORE_CACHE_PREFIX) && name !== CORE_CACHE,
+        )
+        .map((name) => caches.delete(name)),
+    );
+    return await caches.open(CORE_CACHE);
+  } catch {
+    // Unavailable in insecure contexts and some private browsing modes.
+    return null;
+  }
+}
+
+/**
+ * Fetch a core file, keeping a copy so FFmpeg also loads offline. The browser's
+ * HTTP cache isn't enough because it can evict files at any time.
+ */
+async function fetchCoreFile(
+  url: string,
+  integrity: string,
+): Promise<Response> {
+  const cache = await openCoreCache();
+  const cached = await cache?.match(url);
+  if (cached) return cached;
+
+  const response = await fetch(url, { integrity });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${url}: HTTP ${response.status}`);
+  }
+  // Processing still works without the copy, e.g. when storage is full.
+  await cache?.put(url, response.clone()).catch((error) => {
+    console.warn('[ffmpeg] could not store core for offline use', error);
+  });
+  return response;
+}
+
+/** Download the FFmpeg core ahead of its first use, so it works offline. */
+export async function downloadFFmpegCore(): Promise<void> {
+  const { core } = selectCore();
+  await Promise.all([
+    fetchCoreFile(`${core.baseURL}/ffmpeg-core.js`, core.js),
+    fetchCoreFile(`${core.baseURL}/ffmpeg-core.wasm`, core.wasm),
+  ]);
 }
 
 async function fetchBlobURL(
@@ -80,10 +133,7 @@ async function fetchBlobURL(
   type: string,
   integrity: string,
 ): Promise<string> {
-  const response = await fetch(url, { integrity });
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: HTTP ${response.status}`);
-  }
+  const response = await fetchCoreFile(url, integrity);
   return URL.createObjectURL(
     new Blob([await response.arrayBuffer()], { type }),
   );
