@@ -44,6 +44,7 @@ const CORE_CACHE = `${CORE_CACHE_PREFIX}${CORE_VERSION}`;
 
 let ffmpeg: FFmpeg | null = null;
 let loadPromise: Promise<void> | null = null;
+let coreURLs: string[] = [];
 let jobQueue: Promise<unknown> = Promise.resolve();
 let tempFileCounter = 0;
 
@@ -164,6 +165,8 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
               : 'core (single-threaded)',
           reason,
         });
+        // Release the files of a terminated worker, which take about 32 MB.
+        for (const url of coreURLs) URL.revokeObjectURL(url);
         ffmpeg = new FFmpeg();
         const [coreURL, wasmURL] = await Promise.all([
           fetchBlobURL(
@@ -177,6 +180,8 @@ async function ensureFFmpegLoaded(): Promise<FFmpeg> {
             core.wasm,
           ),
         ]);
+        // The threads load them again later, so keep them until then.
+        coreURLs = [coreURL, wasmURL];
         await ffmpeg.load({ coreURL, wasmURL });
       } catch (error) {
         ffmpeg = null;

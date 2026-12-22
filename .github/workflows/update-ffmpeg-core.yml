@@ -16,7 +16,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.core.outputs.version }}
+      version: ${{ steps.update.outputs.version }}
+      hash: ${{ steps.update.outputs.hash }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,16 +29,20 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Update version and hashes
-        id: core
+      - name: Update version, hashes, and wrapper
+        id: update
         run: |
           version=$(bun scripts/update-ffmpeg-core.ts)
+          if [ -n "$version" ]; then
+            bun add --lockfile-only @ffmpeg/ffmpeg@latest
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "hash=$(git diff | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
-      - name: Update the wrapper and run checks
-        if: steps.core.outputs.version != ''
+      - name: Run checks
+        if: steps.update.outputs.version != ''
         run: |
-          bun add @ffmpeg/ffmpeg@latest
+          bun install --frozen-lockfile
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           bun lint
@@ -63,11 +68,13 @@ jobs:
           bun-version: latest
 
       - name: Update version, hashes, and wrapper
-        id: core
+        env:
+          CHECKED_HASH: ${{ needs.check.outputs.hash }}
         run: |
-          version=$(bun scripts/update-ffmpeg-core.ts)
+          bun scripts/update-ffmpeg-core.ts
           bun add --lockfile-only @ffmpeg/ffmpeg@latest
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Fails if a release in the meantime changed the update.
+          test "$(git diff | sha256sum | cut -d ' ' -f 1)" = "$CHECKED_HASH"
 
       - name: Create pull request
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
@@ -75,8 +82,8 @@ jobs:
           branch: update-ffmpeg-core
           delete-branch: true
           sign-commits: true
-          commit-message: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
-          title: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
+          commit-message: "feat(deps): update ffmpeg.wasm to ${{ needs.check.outputs.version }}"
+          title: "feat(deps): update ffmpeg.wasm to ${{ needs.check.outputs.version }}"
           body: |
             Updates the pinned FFmpeg core with new integrity hashes, and `@ffmpeg/ffmpeg` to its latest version.
 
