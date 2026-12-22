@@ -858,10 +858,16 @@ export function readTags(
     const inputPath = await writeInput(ff, tempFile, input, inputFilename);
     const { tags, coverIndex } = await probe(ff, tempFile, inputPath);
     if (coverIndex === null) return { tags, cover: null };
-    const cover = await ff.readFile(
-      await extractCoverFile(ff, tempFile, inputPath, coverIndex),
-    );
-    return { tags, cover: cover instanceof Uint8Array ? cover : null };
+    try {
+      const cover = await ff.readFile(
+        await extractCoverFile(ff, tempFile, inputPath, coverIndex),
+      );
+      return { tags, cover: cover instanceof Uint8Array ? cover : null };
+    } catch (error) {
+      // The tags are still useful without the cover.
+      console.warn('Could not extract the cover art:', error);
+      return { tags, cover: null };
+    }
   });
 }
 

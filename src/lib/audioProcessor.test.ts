@@ -6,6 +6,7 @@ import {
   expect,
   mock,
   setDefaultTimeout,
+  spyOn,
   test,
 } from 'bun:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -514,6 +515,17 @@ describe('cover', () => {
       filename: 'a_cover.png',
       mime: 'image/png',
     });
+  });
+
+  test('reads the tags of files with unreadable cover art', async () => {
+    const [ffmpegInstance] = instances.slice(-1);
+    const exec = spyOn(ffmpegInstance as NativeFFmpeg, 'exec');
+    exec.mockResolvedValueOnce(1);
+    expect(await readTags(await load('tagged.mp3'), 'a.mp3')).toEqual({
+      tags: TAGS,
+      cover: null,
+    });
+    exec.mockRestore();
   });
 
   test('reports missing cover art', async () => {

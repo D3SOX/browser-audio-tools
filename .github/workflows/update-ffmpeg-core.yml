@@ -62,7 +62,11 @@ jobs:
       - name: Apply the update
         env:
           PATCH: ${{ needs.prepare.outputs.patch }}
-        run: base64 -d <<< "$PATCH" | git apply
+        run: |
+          base64 -d <<< "$PATCH" | git apply \
+            --include=src/lib/audioProcessor.ts \
+            --include=package.json \
+            --include=bun.lock
 
       - name: Create pull request
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
