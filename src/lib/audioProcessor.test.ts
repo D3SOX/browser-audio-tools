@@ -517,15 +517,31 @@ describe('cover', () => {
     });
   });
 
-  test('reads the tags of files with unreadable cover art', async () => {
-    const [ffmpegInstance] = instances.slice(-1);
-    const exec = spyOn(ffmpegInstance as NativeFFmpeg, 'exec');
+  test('unreadable cover art only matters when extracting it', async () => {
+    using exec = spyOn(instances.at(-1) as NativeFFmpeg, 'exec');
+    const input = await load('tagged.mp3');
+
     exec.mockResolvedValueOnce(1);
-    expect(await readTags(await load('tagged.mp3'), 'a.mp3')).toEqual({
-      tags: TAGS,
-      cover: null,
+    expect(await readTags(input, 'a.mp3')).toEqual({ tags: TAGS, cover: null });
+
+    exec.mockResolvedValueOnce(1);
+    await expect(lib.extractCover(input, 'a.mp3')).rejects.toThrow(
+      'FFmpeg failed with exit code 1',
+    );
+  });
+
+  test('cancelling while reading the cover art is not a missing cover', async () => {
+    const controller = new AbortController();
+    using exec = spyOn(instances.at(-1) as NativeFFmpeg, 'exec');
+    exec.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('called FFmpeg.terminate()');
     });
-    exec.mockRestore();
+    await expect(
+      lib.readTags(await load('tagged.mp3'), 'a.mp3', {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('aborted');
   });
 
   test('reports missing cover art', async () => {
@@ -538,7 +554,7 @@ describe('cover', () => {
 describe('jobs', () => {
   test('run one at a time', async () => {
     await Promise.all([1, 2, 3].map(() => convert('mono.wav', 'flac')));
-    expect(instances.map((instance) => instance.maxRunning)).toEqual([1]);
+    expect(Math.max(...instances.map(({ maxRunning }) => maxRunning))).toBe(1);
   });
 
   test('a failed job does not block the next one', async () => {

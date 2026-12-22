@@ -843,12 +843,22 @@ export function addNoiseAndConcat(
   });
 }
 
+async function readCover(
+  ff: FFmpeg,
+  tempFile: TempFile,
+  inputPath: string,
+  coverIndex: number,
+): Promise<Uint8Array> {
+  const path = await extractCoverFile(ff, tempFile, inputPath, coverIndex);
+  return readOutput(ff, path, []);
+}
+
 export interface TagInfo {
   tags: ID3Metadata;
   cover: Uint8Array | null;
 }
 
-/** Read the tags and cover art of a file. */
+/** Read the tags and, if possible, the cover art of a file. */
 export function readTags(
   input: Uint8Array,
   inputFilename: string,
@@ -859,11 +869,10 @@ export function readTags(
     const { tags, coverIndex } = await probe(ff, tempFile, inputPath);
     if (coverIndex === null) return { tags, cover: null };
     try {
-      const cover = await ff.readFile(
-        await extractCoverFile(ff, tempFile, inputPath, coverIndex),
-      );
-      return { tags, cover: cover instanceof Uint8Array ? cover : null };
+      const cover = await readCover(ff, tempFile, inputPath, coverIndex);
+      return { tags, cover };
     } catch (error) {
+      signal?.throwIfAborted();
       // The tags are still useful without the cover.
       console.warn('Could not extract the cover art:', error);
       return { tags, cover: null };
@@ -871,22 +880,26 @@ export function readTags(
   });
 }
 
-export async function extractCover(
+export function extractCover(
   input: Uint8Array,
   inputFilename: string,
   { onProgress, signal }: JobOptions = {},
 ): Promise<ProcessResult> {
-  const { cover } = await readTags(input, inputFilename, { signal });
-  if (!cover) {
-    throw new Error('No embedded cover art found.');
-  }
-  onProgress?.({ percent: 100 });
-  const mime = detectImageMimeType(cover);
-  return {
-    data: cover,
-    filename: `${getBaseName(inputFilename)}_cover.${IMAGE_EXTENSIONS[mime]}`,
-    mime,
-  };
+  return withFFmpeg(signal, async (ff, tempFile) => {
+    const inputPath = await writeInput(ff, tempFile, input, inputFilename);
+    const { coverIndex } = await probe(ff, tempFile, inputPath);
+    if (coverIndex === null) {
+      throw new Error('No embedded cover art found.');
+    }
+    const cover = await readCover(ff, tempFile, inputPath, coverIndex);
+    onProgress?.({ percent: 100 });
+    const mime = detectImageMimeType(cover);
+    return {
+      data: cover,
+      filename: `${getBaseName(inputFilename)}_cover.${IMAGE_EXTENSIONS[mime]}`,
+      mime,
+    };
+  });
 }
 
 /** Arguments that set or, for empty values, remove tags. */

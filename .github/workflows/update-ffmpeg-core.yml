@@ -10,12 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  # Runs code from dependencies, so it has no write access.
-  prepare:
+  # Pull requests created with the workflow token don't trigger the Lint
+  # workflow, so run its checks here. They run code from dependencies, so this
+  # job has no write access.
+  check:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.core.outputs.version }}
-      patch: ${{ steps.checks.outputs.patch }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,10 +34,7 @@ jobs:
           version=$(bun scripts/update-ffmpeg-core.ts)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Pull requests created with the workflow token don't trigger the Lint
-      # workflow, so run its checks here.
       - name: Update the wrapper and run checks
-        id: checks
         if: steps.core.outputs.version != ''
         run: |
           bun add @ffmpeg/ffmpeg@latest
@@ -45,12 +43,12 @@ jobs:
           bun lint
           bun run check
           bun test
-          patch=$(git diff -- src/lib/audioProcessor.ts package.json bun.lock | base64 -w 0)
-          echo "patch=$patch" >> "$GITHUB_OUTPUT"
 
+  # Makes the same update again instead of trusting files from the other job. It
+  # installs nothing, so no code from dependencies runs with write access.
   create-pull-request:
-    needs: prepare
-    if: needs.prepare.outputs.version != ''
+    needs: check
+    if: needs.check.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,14 +57,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Apply the update
-        env:
-          PATCH: ${{ needs.prepare.outputs.patch }}
+      - name: Setup bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Update version, hashes, and wrapper
+        id: core
         run: |
-          base64 -d <<< "$PATCH" | git apply \
-            --include=src/lib/audioProcessor.ts \
-            --include=package.json \
-            --include=bun.lock
+          version=$(bun scripts/update-ffmpeg-core.ts)
+          bun add --lockfile-only @ffmpeg/ffmpeg@latest
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Create pull request
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
@@ -74,9 +75,9 @@ jobs:
           branch: update-ffmpeg-core
           delete-branch: true
           sign-commits: true
-          commit-message: "feat(deps): update ffmpeg.wasm to ${{ needs.prepare.outputs.version }}"
-          title: "feat(deps): update ffmpeg.wasm to ${{ needs.prepare.outputs.version }}"
+          commit-message: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
+          title: "feat(deps): update ffmpeg.wasm to ${{ steps.core.outputs.version }}"
           body: |
             Updates the pinned FFmpeg core with new integrity hashes, and `@ffmpeg/ffmpeg` to its latest version.
 
-            Lint, type check, and tests passed in the workflow. The tests use a native FFmpeg, so convert a file in the preview deployment before merging.
+            Lint, type check, and tests passed in the workflow. The tests use a native FFmpeg, so before merging, review the diff and then convert a test file in the preview deployment.
