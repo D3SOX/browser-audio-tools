@@ -72,8 +72,10 @@ export function useTheme() {
         localStorage.setItem('theme', next);
       };
 
-      // Check for reduced motion or lack of API support
+      // Skip the reveal when the visible theme stays the same (e.g. "system" to
+      // "dark" on a dark system), for reduced motion, or without API support
       if (
+        document.documentElement.getAttribute('data-theme') === nextResolved ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
         !document.startViewTransition
       ) {
