@@ -48,10 +48,9 @@ export default defineConfig({
     react(),
     sitemap(),
     AstroPWAIntegration({
-      // BaseLayout registers the service worker. An update waits until all tabs
-      // are closed, so it never drops loaded files or assets still in use.
+      // BaseLayout registers the service worker.
       injectRegister: false,
-      registerType: 'prompt',
+      strategies: 'buildSW',
       manifest: {
         id: '/',
         name: 'Browser Audio Tools',
@@ -76,12 +75,11 @@ export default defineConfig({
           },
         ],
       },
-      generateSW: {
+      buildSW: {
+        swSrc: 'src/sw.ts',
         globPatterns: ['**/*.{js,css,html,woff2}'],
         // The app stores the core that the browser needs itself.
         globIgnores: ['**/ffmpeg-core*'],
-        // Unknown URLs should still return a 404.
-        navigateFallback: null,
       },
     }),
   ],

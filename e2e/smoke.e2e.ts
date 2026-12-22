@@ -66,6 +66,27 @@ test('converts with the multi-threaded core', async ({ page }) => {
   expect(messages).toContain('[ffmpeg] using the multi-threaded core');
 });
 
+test('refreshing shows the latest version', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium can mock its requests');
+  await page.goto('/split');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+
+  await context.route('**/split', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/<title>.*?</, '<title>New<');
+    await route.fulfill({ response, body });
+  });
+  await page.reload();
+  await expect(page).toHaveTitle('New');
+});
+
 test('works offline after the first use', async ({
   page,
   context,

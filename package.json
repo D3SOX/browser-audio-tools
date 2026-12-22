@@ -24,6 +24,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vite-pwa/astro": "^2.0.5",
+    "@vite-pwa/workbox-swkit": "^8.0.15",
     "astro": "^7.5.2",
     "typescript": "^6.0.3"
   },
