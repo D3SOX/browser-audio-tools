@@ -92,6 +92,10 @@ export async function withMemory<T>(
     runningJobs -= 1;
     runningBytes -= bytes;
     startJobs();
+    // Instances never give back their memory, so only keep one for the next job.
+    if (waitingJobs.length === 0) {
+      for (const ff of idleInstances.splice(1)) ff.terminate();
+    }
   }
 }
 
@@ -111,15 +115,8 @@ export function withFFmpeg<T>(
       signal?.throwIfAborted();
       return await runJob(ff, signal, job);
     } finally {
-      // Keep one for the next job, and more only while they are needed, as they
-      // never give back their memory. Cancelling a job terminates its instance.
-      if (ff.loaded) {
-        if (waitingJobs.length > 0 || idleInstances.length === 0) {
-          idleInstances.push(ff);
-        } else {
-          ff.terminate();
-        }
-      }
+      // Cancelling a job terminates its instance.
+      if (ff.loaded) idleInstances.push(ff);
     }
   });
 }

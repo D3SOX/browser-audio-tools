@@ -76,7 +76,7 @@ interface AudioInfo {
   /** FFmpeg's name of the container format */
   container: string;
   /** Names to show */
-  /** The most common tags, by the names that TagLib uses */
+  /** Tags, by the names that TagLib uses */
   properties: Record<string, string[]>;
   containerName: string;
   codecName: string;
@@ -140,7 +140,7 @@ const STANDARD_LAYOUTS = [
 const getStandardLayout = (channels: number) =>
   STANDARD_LAYOUTS[channels - 1] ?? '7.1';
 
-/** FFmpeg's names of common tags, and what TagLib calls them */
+/** FFmpeg's names of the tags the app has fields for, and TagLib's */
 const TAG_NAMES = new Map([
   ['title', 'title'],
   ['artist', 'artist'],
@@ -150,10 +150,11 @@ const TAG_NAMES = new Map([
   ['track', 'trackNumber'],
   ['disc', 'discNumber'],
   ['genre', 'genre'],
-  ['composer', 'composer'],
-  ['comment', 'comment'],
-  ['copyright', 'copyright'],
 ]);
+
+/** What FFmpeg also lists as tags, but only describes the file */
+const TECHNICAL_TAGS =
+  /^(encoder|duration|language|creation_time|handler_name|vendor_id|major_brand|minor_version|compatible_brands|bps|number_of_\w+|_statistics_\w+)(-\w+)?$/i;
 
 const LOSSLESS_CODECS = /^(pcm_|flac$|alac$|wavpack$|ape$|tta$)/;
 
@@ -227,12 +228,13 @@ async function probe(
     })),
     container: format?.format_name ?? '',
     properties: Object.fromEntries(
-      Object.entries({ ...format?.tags, ...audio.tags }).flatMap(
-        ([key, value]) => {
-          const name = TAG_NAMES.get(key.toLowerCase());
-          return name ? [[name, [value]]] : [];
-        },
-      ),
+      // In videos, the tags of the audio only describe that track.
+      Object.entries({ ...audio.tags, ...format?.tags })
+        .filter(([key]) => !TECHNICAL_TAGS.test(key))
+        .map(([key, value]) => [
+          TAG_NAMES.get(key.toLowerCase()) ?? key.toUpperCase(),
+          [value],
+        ]),
     ),
     containerName: format?.format_long_name ?? '',
     codecName: [audio.codec_long_name ?? codec, audio.profile]

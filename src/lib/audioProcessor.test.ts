@@ -1070,7 +1070,7 @@ test.each(['tagged.m4a', 'tagged.aiff', 'tagged.wav'])(
 test('reads the tags of large videos without loading them', async () => {
   const tags = { title: 'Video', albumArtist: 'Various', track: '3/10' };
   await ffmpeg(
-    ...`${VIDEO} -metadata title=Video -metadata album_artist=Various -metadata track=3/10 large.mkv`.split(
+    ...`${VIDEO} -metadata title=Video -metadata album_artist=Various -metadata track=3/10 -metadata BPM=128 -metadata:s:a:0 title=Stereo large.mkv`.split(
       ' ',
     ),
   );
@@ -1091,6 +1091,10 @@ test('reads the tags of large videos without loading them', async () => {
     ...NO_TAGS,
     ...tags,
   });
+  const { properties } = await readEverything(data);
+  expect(Object.keys(properties).sort()).toEqual(
+    ['albumArtist', 'bpm', 'encoding', 'title', 'trackNumber'].sort(),
+  );
 });
 
 describe('data without a field', () => {

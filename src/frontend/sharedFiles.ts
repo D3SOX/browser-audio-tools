@@ -26,12 +26,18 @@ export async function storeSharedFiles(request: Request): Promise<Response> {
   const id = Date.now();
   await deleteOldShares(id);
   const cache = await caches.open(CACHE_PREFIX + id);
-  // One after another, as the cache returns them in the order they were added.
-  for (const [i, file] of form.getAll('files').entries()) {
-    if (file instanceof File) {
-      const url = `/shared/${i}/${encodeURIComponent(file.name)}`;
-      await cache.put(url, new Response(file));
+  try {
+    // One after another, as the cache returns them in the order they were added.
+    for (const [i, file] of form.getAll('files').entries()) {
+      if (file instanceof File) {
+        const url = `/shared/${i}/${encodeURIComponent(file.name)}`;
+        await cache.put(url, new Response(file));
+      }
     }
+  } catch (error) {
+    // Most likely the storage is full, so don't keep the first files.
+    await caches.delete(CACHE_PREFIX + id);
+    throw error;
   }
   return Response.redirect(`/?shared=${id}`, 303);
 }
