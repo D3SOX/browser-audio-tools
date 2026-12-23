@@ -93,7 +93,7 @@ export async function withMemory<T>(
     runningBytes -= bytes;
     startJobs();
     // Instances never give back their memory, so only keep one for the next job.
-    if (waitingJobs.length === 0) {
+    if (runningJobs === 0) {
       for (const ff of idleInstances.splice(1)) ff.terminate();
     }
   }
