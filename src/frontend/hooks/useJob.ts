@@ -5,6 +5,7 @@ type ResultFile = {
   name: string;
   url: string;
   type: string;
+  blob: Blob;
 };
 
 type JobState = {
@@ -45,6 +46,14 @@ export function useJob() {
 
   useEffect(() => discard, [discard]);
 
+  // Closing the tab would stop the job.
+  useEffect(() => {
+    if (!state.processing) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [state.processing]);
+
   /** Stop a running job and remove the last result. */
   const clear = useCallback(() => {
     discard();
@@ -70,20 +79,20 @@ export function useJob() {
     const toResultFile = ({ blob, filename }: FileResult): ResultFile => {
       const url = URL.createObjectURL(blob);
       urlsRef.current.push(url);
-      return { name: filename, url, type: blob.type };
+      return { name: filename, url, type: blob.type, blob };
     };
 
     try {
       const { status, result } = await task({
         signal,
-        onProgress: ({ percent, currentFile, totalFiles = 1 }) => {
+        onProgress: ({ percent, doneFiles, totalFiles = 1 }) => {
           if (signal.aborted) return;
           setState((prev) => ({
             ...prev,
             progress: Math.round(percent),
             status:
               totalFiles > 1
-                ? `Processing file ${currentFile} of ${totalFiles}...`
+                ? `Processed ${doneFiles} of ${totalFiles} files...`
                 : prev.status,
           }));
         },

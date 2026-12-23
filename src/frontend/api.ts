@@ -1,6 +1,8 @@
 import { downloadZip } from 'client-zip';
 import {
+  type AudioDetails,
   addNoiseAndConcat,
+  analyzeAudio as analyzeAudioLib,
   type ConvertTagging,
   type CoverChange,
   convertAudio as convertAudioLib,
@@ -8,6 +10,7 @@ import {
   type GenericConvertOptions,
   type ID3Metadata,
   type JobOptions,
+  MAX_PARALLEL_JOBS,
   type MergeOptions,
   mergeAudio as mergeAudioLib,
   type NoiseOptions,
@@ -21,6 +24,7 @@ import {
 } from '../lib/audioProcessor';
 
 export type {
+  AudioDetails,
   Channels,
   Chapter,
   CoverChange,
@@ -155,21 +159,49 @@ export async function mergeAudio(
   files: File[],
   options: MergeOptions,
   job?: JobOptions,
-): Promise<FileResult> {
-  return toFileResult(await mergeAudioLib(files, options, job));
+): Promise<FileResult & { isJoined: boolean }> {
+  const { isJoined, ...result } = await mergeAudioLib(files, options, job);
+  return { ...toFileResult(result), isJoined };
+}
+
+export async function analyzeAudio(
+  file: File,
+  job?: JobOptions,
+): Promise<{ details: AudioDetails; spectrogram: FileResult }> {
+  const { details, spectrogram } = await analyzeAudioLib(file, job);
+  return { details, spectrogram: toFileResult(spectrogram) };
 }
 
 // --- Batch processing ---
 
 export type BatchProgressCallback = (progress: {
   percent: number;
-  currentFile?: number;
+  doneFiles?: number;
   totalFiles?: number;
 }) => void;
 
 export interface BatchJobOptions {
   onProgress?: BatchProgressCallback;
   signal?: AbortSignal;
+}
+
+/** Combines the progress of files that are processed at the same time. */
+export function createBatchProgress(
+  totalFiles: number,
+  onProgress?: BatchProgressCallback,
+) {
+  const percents = new Array<number>(totalFiles).fill(0);
+  const report = () =>
+    onProgress?.({
+      percent: percents.reduce((sum, percent) => sum + percent, 0) / totalFiles,
+      doneFiles: percents.filter((percent) => percent === 100).length,
+      totalFiles,
+    });
+  report();
+  return (index: number, percent: number) => {
+    percents[index] = percent;
+    report();
+  };
 }
 
 export interface BatchResult {
@@ -208,50 +240,55 @@ async function createZip(
 }
 
 /**
- * Process files one by one and bundle several results into a ZIP. Files that
- * fail are skipped and reported, unless nothing is left.
+ * Process several files at once and bundle several results into a ZIP. Files
+ * that fail are skipped and reported, unless nothing is left.
  */
 export async function processFiles<T extends { name: string }>(
   files: T[],
   zipFilename: string,
   process: (file: T, job: JobOptions, index: number) => Promise<FileResult>,
   { onProgress, signal }: BatchJobOptions = {},
+  maxParallel = MAX_PARALLEL_JOBS,
 ): Promise<BatchResult> {
-  const results: FileResult[] = [];
-  const failures: BatchResult['failures'] = [];
-  const usedNames = new Set<string>();
-  const totalFiles = files.length;
+  const outputs: (FileResult | undefined)[] = files.map(() => undefined);
+  const errors: (string | undefined)[] = files.map(() => undefined);
+  const reportProgress = createBatchProgress(files.length, onProgress);
 
-  for (const [i, file] of files.entries()) {
-    const reportProgress = ({ percent }: { percent: number }) =>
-      onProgress?.({
-        percent: Math.round(((i + percent / 100) / totalFiles) * 100),
-        currentFile: i + 1,
-        totalFiles,
-      });
-    reportProgress({ percent: 0 });
-    try {
-      const result = await process(
-        file,
-        { onProgress: reportProgress, signal },
-        i,
-      );
-      results.push({
-        ...result,
-        filename: getUniqueFilename(result.filename, usedNames),
-      });
-    } catch (error) {
+  // Every worker takes the next file when it is done with one.
+  const queue = files.entries();
+  const work = async () => {
+    for (const [i, file] of queue) {
       signal?.throwIfAborted();
-      if (totalFiles === 1) throw error;
-      console.error(`Failed to process ${file.name}:`, error);
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push({
-        name: file.name,
+      try {
+        outputs[i] = await process(
+          file,
+          { onProgress: ({ percent }) => reportProgress(i, percent), signal },
+          i,
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (files.length === 1) throw error;
+        console.error(`Failed to process ${file.name}:`, error);
+        const message = error instanceof Error ? error.message : String(error);
         // FFmpeg's log lines are only useful in the console.
-        message: message.split(' Details: ')[0] ?? message,
-      });
+        errors[i] = message.split(' Details: ')[0] ?? message;
+      }
+      reportProgress(i, 100);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: maxParallel }, work));
+
+  const usedNames = new Set<string>();
+  const results = outputs
+    .filter((output) => output !== undefined)
+    .map((output) => ({
+      ...output,
+      filename: getUniqueFilename(output.filename, usedNames),
+    }));
+  const failures = files.flatMap(({ name }, i) => {
+    const message = errors[i];
+    return message === undefined ? [] : [{ name, message }];
+  });
 
   const [first] = results;
   if (!first) {
@@ -261,7 +298,7 @@ export async function processFiles<T extends { name: string }>(
   }
   return {
     download:
-      totalFiles === 1
+      files.length === 1
         ? first
         : { blob: await createZip(results, signal), filename: zipFilename },
     files: results,

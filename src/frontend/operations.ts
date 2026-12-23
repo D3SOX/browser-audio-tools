@@ -6,7 +6,8 @@ export type Operation =
   | 'retag'
   | 'noise'
   | 'visualize'
-  | 'cover';
+  | 'cover'
+  | 'info';
 
 type OperationInfo = {
   /** Name on the picker card */
@@ -40,7 +41,7 @@ export const OPERATIONS: Record<Operation, OperationInfo> = {
     label: 'Merge Files',
     title: 'Merge audio files',
     description:
-      'Join several audio files into one, in any order, with optional chapters.',
+      'Join audio files into one, in any order, or make an M4B audiobook with chapters. Can keep the original quality.',
   },
   retag: {
     label: 'Edit Tags',
@@ -63,6 +64,12 @@ export const OPERATIONS: Record<Operation, OperationInfo> = {
     label: 'Extract Cover',
     title: 'Extract cover art',
     description: 'Save the cover art embedded in audio files as an image.',
+  },
+  info: {
+    label: 'File Info',
+    title: 'Analyze an audio file',
+    description:
+      'See the codec, bitrate, bit depth, and loudness of an audio file, and its spectrogram, which reveals fake lossless files.',
   },
 };
 

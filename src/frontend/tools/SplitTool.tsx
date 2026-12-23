@@ -288,6 +288,8 @@ export function SplitTool({ onReset }: ToolProps) {
             return { blob, filename: `${name}.${extension}` };
           },
           batchJob,
+          // They share one copy of the file, and most only copy its audio.
+          1,
         ),
       );
       return {

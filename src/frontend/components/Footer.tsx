@@ -9,6 +9,14 @@ export function Footer() {
           rel="noreferrer"
         >
           ffmpeg.wasm
+        </a>{' '}
+        and{' '}
+        <a
+          href="https://github.com/CharlesWiltgen/TagLib-Wasm"
+          target="_blank"
+          rel="noreferrer"
+        >
+          TagLib-Wasm
         </a>
         . Files never leave your device.
       </p>

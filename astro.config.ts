@@ -1,41 +1,19 @@
-import type { ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
 import { AstroPWAIntegration } from '@vite-pwa/astro';
 import { defineConfig, fontProviders } from 'astro/config';
-import type { Connect, Plugin, ViteDevServer } from 'vite';
+import { SHARE_PATH } from './src/frontend/sharedFiles';
 
-const coiHeaders = {
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  // Safari doesn't support "credentialless".
-  'Cross-Origin-Embedder-Policy': 'require-corp',
+const AUDIO_FILE_TYPES = {
+  'audio/mpeg': ['.mp3'],
+  'audio/flac': ['.flac'],
+  'audio/mp4': ['.m4a', '.m4b'],
+  'audio/aac': ['.aac'],
+  'audio/ogg': ['.ogg', '.oga', '.opus'],
+  'audio/wav': ['.wav'],
+  'audio/aiff': ['.aiff', '.aif'],
 };
-
-function coiHeadersPlugin(): Plugin {
-  return {
-    name: 'coi-headers',
-    configureServer(server: ViteDevServer) {
-      server.middlewares.use(
-        (
-          _: Connect.IncomingMessage,
-          res: ServerResponse,
-          next: Connect.NextFunction,
-        ) => {
-          res.setHeader(
-            'Cross-Origin-Opener-Policy',
-            coiHeaders['Cross-Origin-Opener-Policy'],
-          );
-          res.setHeader(
-            'Cross-Origin-Embedder-Policy',
-            coiHeaders['Cross-Origin-Embedder-Policy'],
-          );
-          next();
-        },
-      );
-    },
-  };
-}
 
 export default defineConfig({
   site: 'https://browser-audio-tools.d3sox.me',
@@ -43,7 +21,6 @@ export default defineConfig({
   // also finds as /trim.
   build: { format: 'file' },
   trailingSlash: 'never',
-  server: { headers: coiHeaders },
   integrations: [
     react(),
     sitemap(),
@@ -68,17 +45,27 @@ export default defineConfig({
         file_handlers: [
           {
             action: '/',
-            accept: {
-              'audio/mpeg': ['.mp3'],
-              'audio/flac': ['.flac'],
-              'audio/mp4': ['.m4a', '.m4b'],
-              'audio/aac': ['.aac'],
-              'audio/ogg': ['.ogg', '.oga', '.opus'],
-              'audio/wav': ['.wav'],
-              'audio/aiff': ['.aiff', '.aif'],
-            },
+            accept: AUDIO_FILE_TYPES,
           },
         ],
+        // Lets other apps on Android share files with the installed app.
+        share_target: {
+          action: SHARE_PATH,
+          method: 'POST',
+          enctype: 'multipart/form-data',
+          params: {
+            files: [
+              {
+                name: 'files',
+                accept: [
+                  'audio/*',
+                  'video/*',
+                  ...Object.values(AUDIO_FILE_TYPES).flat(),
+                ],
+              },
+            ],
+          },
+        },
         // A new window keeps the files and results of the ones already open.
         launch_handler: { client_mode: 'navigate-new' },
         icons: [
@@ -94,7 +81,7 @@ export default defineConfig({
       },
       buildSW: {
         swSrc: 'src/sw.ts',
-        globPatterns: ['**/*.{js,css,html,woff2}'],
+        globPatterns: ['**/*.{js,css,html,woff2,wasm}'],
         // The app stores the core that the browser needs itself.
         globIgnores: ['**/ffmpeg-core*'],
       },
@@ -122,7 +109,8 @@ export default defineConfig({
     },
   ],
   vite: {
-    plugins: [coiHeadersPlugin()],
+    // Lets workers load modules on demand.
+    worker: { format: 'es' },
     resolve: {
       alias: {
         'wavesurfer.js/dist/plugins/regions.js': resolve(
@@ -135,9 +123,6 @@ export default defineConfig({
     },
     ssr: {
       external: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
-    },
-    server: {
-      headers: coiHeaders,
     },
   },
 });

@@ -1,27 +1,12 @@
-import singleWasmURL from '@ffmpeg/core/wasm?url';
-import singleCoreURL from '@ffmpeg/core?url';
-import multiWasmURL from '@ffmpeg/core-mt/wasm?url';
-import multiCoreURL from '@ffmpeg/core-mt?url';
+import wasmFileURL from '@ffmpeg/core/wasm?url';
+import coreFileURL from '@ffmpeg/core?url';
 
 const CORE_CACHE_PREFIX = 'ffmpeg-core-';
 
-function selectCore() {
-  // Threads need SharedArrayBuffer, which needs the COOP and COEP headers.
-  const isMultiThreaded = globalThis.crossOriginIsolated === true;
-  console.info(
-    `[ffmpeg] using the ${isMultiThreaded ? 'multi' : 'single'}-threaded core`,
-  );
-  return isMultiThreaded
-    ? { js: multiCoreURL, wasm: multiWasmURL }
-    : { js: singleCoreURL, wasm: singleWasmURL };
-}
-
-type Core = ReturnType<typeof selectCore>;
-
 /** Open the cache for the core files and delete those of older versions. */
-async function openCoreCache(core: Core): Promise<Cache | null> {
+async function openCoreCache(): Promise<Cache | null> {
   // The build adds a content hash to the URL.
-  const cacheName = CORE_CACHE_PREFIX + core.wasm;
+  const cacheName = CORE_CACHE_PREFIX + wasmFileURL;
   try {
     const names = await caches.keys();
     await Promise.all(
@@ -44,8 +29,7 @@ async function openCoreCache(core: Core): Promise<Cache | null> {
  * browser's HTTP cache isn't enough because it can evict files at any time.
  */
 async function fetchCore(): Promise<{ js: Response; wasm: Response }> {
-  const core = selectCore();
-  const cache = await openCoreCache(core);
+  const cache = await openCoreCache();
 
   const fetchFile = async (url: string): Promise<Response> => {
     const cached = await cache?.match(url).catch(() => undefined);
@@ -63,8 +47,8 @@ async function fetchCore(): Promise<{ js: Response; wasm: Response }> {
   };
 
   const [js, wasm] = await Promise.all([
-    fetchFile(core.js),
-    fetchFile(core.wasm),
+    fetchFile(coreFileURL),
+    fetchFile(wasmFileURL),
   ]);
   return { js, wasm };
 }
@@ -74,11 +58,9 @@ export async function downloadFFmpegCore(): Promise<void> {
   await fetchCore();
 }
 
-/** Object URLs of the core files. Revoke them when the worker is gone. */
-export async function getCoreURLs(): Promise<{
-  coreURL: string;
-  wasmURL: string;
-}> {
+type CoreURLs = { coreURL: string; wasmURL: string };
+
+async function createCoreURLs(): Promise<CoreURLs> {
   const { js, wasm } = await fetchCore();
   const toURL = async (response: Response, type: string) =>
     URL.createObjectURL(new Blob([await response.arrayBuffer()], { type }));
@@ -87,4 +69,16 @@ export async function getCoreURLs(): Promise<{
     toURL(wasm, 'application/wasm'),
   ]);
   return { coreURL, wasmURL };
+}
+
+let coreURLs: Promise<CoreURLs> | null = null;
+
+/** Object URLs of the core files, which all instances share. */
+export function getCoreURLs(): Promise<CoreURLs> {
+  coreURLs ??= createCoreURLs().catch((error) => {
+    // Lets the next job try again.
+    coreURLs = null;
+    throw error;
+  });
+  return coreURLs;
 }

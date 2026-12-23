@@ -83,6 +83,15 @@ const ICONS: Record<Operation, ReactNode> = {
       <path d="m15 18.25 3 3 3-3" />
     </>
   ),
+  info: (
+    <>
+      <circle cx="10.5" cy="10.5" r="7.5" />
+      <path d="m21 21-5.2-5.2" />
+      <path d="M7.5 10v1" />
+      <path d="M10.5 7.5v6" />
+      <path d="M13.5 9.5v2" />
+    </>
+  ),
 };
 
 type OperationPickerProps = {
