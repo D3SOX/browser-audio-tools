@@ -924,6 +924,14 @@ describe('ReplayGain', () => {
     },
   );
 
+  test('uses the tags of Opus in .ogg files', async () => {
+    await ffmpeg(...'-i stereo.flac -c:a libopus opus.ogg'.split(' '));
+    const input = await load('opus.ogg');
+    const change = { track: await lib.measureLoudness(input), album: null };
+    const { data } = await lib.retagAudio(input, {}, 'keep', change);
+    expect(Object.keys(await getGains(data))).toEqual(['R128_TRACK_GAIN']);
+  });
+
   test('leaves the volume of silence alone', async () => {
     await ffmpeg(...'-f lavfi -i anullsrc=d=1 -c:a flac none.flac'.split(' '));
     const input = await load('none.flac');

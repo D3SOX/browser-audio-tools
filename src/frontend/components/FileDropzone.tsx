@@ -79,7 +79,8 @@ export function FileDropzone({
   useEffect(() => {
     if (secondary || !openedFiles) return;
     openedFiles.onTake();
-    addFiles(openedFiles.files);
+    // Files chosen in the meantime are the newer choice.
+    if (!hasFiles) addFiles(openedFiles.files);
   });
 
   // The main dropzone takes files dropped anywhere on the page. Otherwise the

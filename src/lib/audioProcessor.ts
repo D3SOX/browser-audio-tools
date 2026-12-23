@@ -1128,7 +1128,7 @@ export type ReplayGainChange =
   { track: Loudness; album: Loudness | null } | 'keep' | 'remove';
 
 function getReplayGainTags(
-  format: OutputFormat,
+  isOpus: boolean,
   change: ReplayGainChange,
 ): Record<string, string> {
   if (change === 'keep') return {};
@@ -1147,7 +1147,7 @@ function getReplayGainTags(
     const integrated = getIntegratedLoudness(loudness.blocks);
     const getGain = (target: number) =>
       integrated === null ? 0 : target - integrated;
-    if (format === 'opus') {
+    if (isOpus) {
       // RFC 7845 defines own tags, in 1/256 dB and with another target.
       tags[names.r128] = String(Math.round(getGain(-23) * 256));
     } else {
@@ -1160,9 +1160,10 @@ function getReplayGainTags(
 
 const setReplayGainArgs = (
   format: OutputFormat,
+  isOpus: boolean,
   change: ReplayGainChange,
 ): string[] =>
-  Object.entries(getReplayGainTags(format, change)).flatMap(([tag, value]) => [
+  Object.entries(getReplayGainTags(isOpus, change)).flatMap(([tag, value]) => [
     isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
     `${tag}=${value}`,
   ]);
@@ -1215,7 +1216,8 @@ export function retagAudio(
         metadata,
         isOggFormat(format) ? '-metadata:s:a:0' : '-metadata',
       ),
-      ...setReplayGainArgs(format, replayGain),
+      // An .ogg file can also contain Opus.
+      ...setReplayGainArgs(format, source.codec === 'opus', replayGain),
     );
     if (format === 'mp3') args.push('-id3v2_version', '3');
     args.push('-y', outputPath);
@@ -1404,7 +1406,9 @@ export function convertAudio(
       ...tagsArgs,
       ...keepChaptersArgs(format, source),
       // Players would change the volume a second time.
-      ...(loudness === null ? [] : setReplayGainArgs(format, 'remove')),
+      ...(loudness === null
+        ? []
+        : setReplayGainArgs(format, format === 'opus', 'remove')),
       ...(format === 'mp3' ? ['-id3v2_version', '3'] : []),
       '-y',
       outputPath,

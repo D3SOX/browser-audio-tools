@@ -138,12 +138,22 @@ export function RetagTool({ onReset }: ToolProps) {
       files.map(({ loudness }) => loudness),
     );
     signal?.throwIfAborted();
+    if (replayGain !== 'album') return { files, album: null };
+
+    const failed = gainFiles.filter(
+      (_, i) => results[i]?.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      throw new Error(
+        `Could not measure ${failed.map(({ name }) => name).join(', ')}, so the album gain would be wrong. Leave out these files or only add the track gain.`,
+      );
+    }
     const album = combineLoudness(
       results.flatMap((result) =>
         result.status === 'fulfilled' ? [result.value] : [],
       ),
     );
-    return { files, album: replayGain === 'album' ? album : null };
+    return { files, album };
   };
 
   const submit = () => {

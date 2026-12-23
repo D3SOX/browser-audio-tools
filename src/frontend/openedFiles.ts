@@ -15,7 +15,15 @@ export function onFilesOpened(callback: (files: File[]) => void) {
   // Starting the app without a file also calls this.
   launchQueue?.setConsumer(async ({ files }) => {
     if (files.length === 0) return;
-    callback(await Promise.all(files.map((file) => file.getFile())));
+    const results = await Promise.allSettled(
+      files.map((file) => file.getFile()),
+    );
+    const readable = results.flatMap((result) => {
+      if (result.status === 'fulfilled') return [result.value];
+      console.error('Could not open a file:', result.reason);
+      return [];
+    });
+    if (readable.length > 0) callback(readable);
   });
 }
 

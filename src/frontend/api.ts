@@ -202,7 +202,9 @@ async function createZip(
     }
   }
   // Stores the files as they are, since audio and images are already compressed.
-  return downloadZip(getEntries()).blob();
+  const zip = await downloadZip(getEntries()).blob();
+  signal?.throwIfAborted();
+  return zip;
 }
 
 /**

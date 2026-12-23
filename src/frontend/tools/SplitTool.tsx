@@ -224,7 +224,10 @@ export function SplitTool({ onReset }: ToolProps) {
 
   const openCueSheet = async (cueSheet: File | undefined) => {
     if (!cueSheet) return;
+    const regions = regionsRef.current;
     const text = await readTextFile(cueSheet);
+    // Another file was chosen in the meantime.
+    if (regionsRef.current !== regions) return;
     setTracklist(text);
     cutAtTracklist(text);
   };
