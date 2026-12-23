@@ -61,7 +61,8 @@
   --text-primary: #f5f5f0;
   --text-secondary: #a8a8a0;
   --text-muted: #6b6b65;
-  --text-accent: var(--accent-secondary);
+  --text-accent: var(--accent-primary);
+  --text-accent-strong: var(--accent-secondary);
   
   /* Borders and dividers */
   --border-subtle: rgba(255, 255, 255, 0.06);
@@ -108,12 +109,14 @@
   --vu-green-glow: rgba(22, 163, 74, 0.15);
   
   --error-color: #dc2626;
-  --warning-color: #d97706;
+  --warning-color: #a84f08;
   
   --text-primary: #1a1a18;
   --text-secondary: #525250;
   --text-muted: #8a8a85;
-  --text-accent: var(--accent-primary);
+  /* Darker than the accent, so small text stays readable */
+  --text-accent: #a84f08;
+  --text-accent-strong: #8a4207;
   
   --border-subtle: rgba(0, 0, 0, 0.04);
   --border-medium: rgba(0, 0, 0, 0.08);
@@ -881,7 +884,7 @@ body::before {
 .loading-text {
   font-size: 0.8rem;
   font-weight: 500;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   margin-left: 0.5rem;
 }
 
@@ -1011,7 +1014,7 @@ textarea:focus,
 
 .select-option[aria-selected="true"] {
   font-weight: 600;
-  color: var(--text-accent);
+  color: var(--text-accent-strong);
 }
 
 .select-option[aria-selected="true"]::after {
@@ -1329,13 +1332,13 @@ input[type="text"]:disabled,
   gap: 0.5rem;
   font-size: 0.9rem;
   font-weight: 600;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
   transition: color var(--transition-fast);
 }
 
 .download-link:hover {
-  color: var(--accent-secondary);
+  color: var(--text-accent-strong);
 }
 
 .download-link svg {
@@ -1384,14 +1387,14 @@ input[type="text"]:disabled,
 
 .preview-name {
   font-size: 0.8rem;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
   word-break: break-word;
   transition: color var(--transition-fast);
 }
 
 .preview-name:hover {
-  color: var(--accent-secondary);
+  color: var(--text-accent-strong);
   text-decoration: underline;
 }
 
@@ -1421,13 +1424,13 @@ input[type="text"]:disabled,
 }
 
 .footer-hint a {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
   transition: color var(--transition-fast);
 }
 
 .footer-hint a:hover {
-  color: var(--accent-secondary);
+  color: var(--text-accent-strong);
   text-decoration: underline;
 }
 
@@ -1819,7 +1822,7 @@ input[type="text"]:disabled,
 .trim-duration-value {
   font-size: 0.85rem;
   font-weight: 600;
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .btn-icon {

@@ -141,6 +141,16 @@ export function SplitTool({ onReset }: ToolProps) {
     setSearch(null);
   };
 
+  /** Only the latest attempt to replace the cuts may finish. */
+  const startSearch = (kind: typeof search) => {
+    stopSearch();
+    const controller = new AbortController();
+    searchRef.current = controller;
+    setSearch(kind);
+    setHint(null);
+    return controller.signal;
+  };
+
   useEffect(() => () => searchRef.current?.abort(), []);
 
   /** Look for places to cut at. Finding nothing leaves the cuts alone. */
@@ -150,12 +160,7 @@ export function SplitTool({ onReset }: ToolProps) {
     emptyHint: string,
   ) => {
     if (!file) return;
-    stopSearch();
-    const controller = new AbortController();
-    searchRef.current = controller;
-    const { signal } = controller;
-    setSearch(kind);
-    setHint(null);
+    const signal = startSearch(kind);
     try {
       const tracks = await find(file, signal);
       if (signal.aborted) return;
@@ -224,12 +229,17 @@ export function SplitTool({ onReset }: ToolProps) {
 
   const openCueSheet = async (cueSheet: File | undefined) => {
     if (!cueSheet) return;
-    const regions = regionsRef.current;
-    const text = await readTextFile(cueSheet);
-    // Another file was chosen in the meantime.
-    if (regionsRef.current !== regions) return;
-    setTracklist(text);
-    cutAtTracklist(text);
+    const signal = startSearch(null);
+    try {
+      const text = await readTextFile(cueSheet);
+      if (signal.aborted) return;
+      setTracklist(text);
+      cutAtTracklist(text);
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error(error);
+      setHint(`Could not read ${cueSheet.name}.`);
+    }
   };
 
   const { isPassthrough, isLossless } = guessTrimOutput(
