@@ -1230,8 +1230,13 @@ describe('ReplayGain', () => {
           -18 - albumLoudness,
           0,
         );
-        expect(getNumber('REPLAYGAIN_TRACK_PEAK')).toBeCloseTo(0.2, 1);
-        expect(getNumber('REPLAYGAIN_ALBUM_PEAK')).toBeCloseTo(0.4, 1);
+        // Encoders can exceed the peak of the source.
+        const peak = 10 ** ((await getPeak(data, 0, 4)) / 20);
+        expect(getNumber('REPLAYGAIN_TRACK_PEAK')).toBeCloseTo(peak, 2);
+        expect(getNumber('REPLAYGAIN_ALBUM_PEAK')).toBeCloseTo(
+          Math.max(peak, 0.4),
+          2,
+        );
       }
 
       const file = toFile(data, input.name);
