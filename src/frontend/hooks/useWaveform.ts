@@ -125,8 +125,8 @@ export function useWaveform(file: File | null, options: WaveformOptions) {
       // The focused element may use the key itself.
       const keyUsers =
         event.key === ' '
-          ? 'input, audio, [popover], button, a, summary'
-          : 'input, audio, [popover]';
+          ? 'input, textarea, audio, [popover], button, a, summary'
+          : 'input, textarea, audio, [popover]';
       if (event.target instanceof Element && event.target.closest(keyUsers)) {
         return;
       }

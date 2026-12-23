@@ -61,7 +61,8 @@
   --text-primary: #f5f5f0;
   --text-secondary: #a8a8a0;
   --text-muted: #6b6b65;
-  --text-accent: var(--accent-secondary);
+  --text-accent: var(--accent-primary);
+  --text-accent-strong: var(--accent-secondary);
   
   /* Borders and dividers */
   --border-subtle: rgba(255, 255, 255, 0.06);
@@ -108,12 +109,14 @@
   --vu-green-glow: rgba(22, 163, 74, 0.15);
   
   --error-color: #dc2626;
-  --warning-color: #d97706;
+  --warning-color: #a84f08;
   
   --text-primary: #1a1a18;
   --text-secondary: #525250;
   --text-muted: #8a8a85;
-  --text-accent: var(--accent-primary);
+  /* Darker than the accent, so small text stays readable */
+  --text-accent: #a84f08;
+  --text-accent-strong: #8a4207;
   
   --border-subtle: rgba(0, 0, 0, 0.04);
   --border-medium: rgba(0, 0, 0, 0.08);
@@ -681,6 +684,80 @@ body::before {
   }
 }
 
+.part-list {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 0.6rem 0.75rem;
+  max-height: 26rem;
+  overflow-y: auto;
+}
+
+.part-list-item {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.part-list-item input {
+  padding: 0.55rem 0.7rem;
+  font-size: 0.85rem;
+}
+
+.part-time {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .part-list {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+    row-gap: 1rem;
+  }
+
+  .part-list-item {
+    row-gap: 0.4rem;
+  }
+
+  .part-time {
+    grid-column: 1 / -1;
+  }
+}
+
+.tracklist {
+  margin-top: 1rem;
+}
+
+.replay-gain {
+  margin-top: 1.25rem;
+}
+
+.tracklist textarea {
+  display: block;
+  resize: vertical;
+}
+
+.button-row {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+@media (max-width: 640px) {
+  .button-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .button-row > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ===== Operation Picker ===== */
 .tool-grid {
   display: grid;
@@ -807,7 +884,7 @@ body::before {
 .loading-text {
   font-size: 0.8rem;
   font-weight: 500;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   margin-left: 0.5rem;
 }
 
@@ -822,6 +899,7 @@ body::before {
 
 input[type="number"],
 input[type="text"],
+textarea,
 .select-trigger {
   width: 100%;
   padding: 0.75rem 0.9rem;
@@ -838,6 +916,7 @@ input[type="text"],
 
 input[type="number"]:focus,
 input[type="text"]:focus,
+textarea:focus,
 .select-trigger:focus-visible,
 .select:has(:popover-open) .select-trigger {
   border-color: var(--input-focus);
@@ -935,7 +1014,7 @@ input[type="text"]:focus,
 
 .select-option[aria-selected="true"] {
   font-weight: 600;
-  color: var(--text-accent);
+  color: var(--text-accent-strong);
 }
 
 .select-option[aria-selected="true"]::after {
@@ -1253,13 +1332,13 @@ input[type="text"]:disabled,
   gap: 0.5rem;
   font-size: 0.9rem;
   font-weight: 600;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
   transition: color var(--transition-fast);
 }
 
 .download-link:hover {
-  color: var(--accent-secondary);
+  color: var(--text-accent-strong);
 }
 
 .download-link svg {
@@ -1308,8 +1387,15 @@ input[type="text"]:disabled,
 
 .preview-name {
   font-size: 0.8rem;
-  color: var(--text-secondary);
+  color: var(--text-accent);
+  text-decoration: none;
   word-break: break-word;
+  transition: color var(--transition-fast);
+}
+
+.preview-name:hover {
+  color: var(--text-accent-strong);
+  text-decoration: underline;
 }
 
 .preview-note {
@@ -1338,13 +1424,13 @@ input[type="text"]:disabled,
 }
 
 .footer-hint a {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
   transition: color var(--transition-fast);
 }
 
 .footer-hint a:hover {
-  color: var(--accent-secondary);
+  color: var(--text-accent-strong);
   text-decoration: underline;
 }
 
@@ -1736,7 +1822,7 @@ input[type="text"]:disabled,
 .trim-duration-value {
   font-size: 0.85rem;
   font-weight: 600;
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .btn-icon {
@@ -1850,7 +1936,8 @@ input[type="text"]:disabled,
   transform: scale(0.95);
 }
 
-.output-filename-checkbox {
+.output-filename-checkbox,
+.output-option {
   margin-top: 0.85rem;
 }
 

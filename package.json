@@ -32,7 +32,7 @@
     "@ffmpeg/core": "^0.13.0",
     "@ffmpeg/core-mt": "^0.13.0",
     "@ffmpeg/ffmpeg": "^0.13.0",
-    "fflate": "^0.8.4",
+    "client-zip": "^2.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "wavesurfer.js": "^8.1.2"

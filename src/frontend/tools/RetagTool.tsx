@@ -1,10 +1,15 @@
 import { useState } from 'react';
 import {
+  type BatchJobOptions,
   type CoverChange,
+  combineLoudness,
   type FileTags,
+  FORMAT_CONFIG,
   type ID3Metadata,
+  measureLoudness,
   processFiles,
   retagAudio,
+  TAGGABLE_FORMATS,
 } from '../api';
 import { ActionsSection } from '../components/ActionsSection';
 import { CoverArtPicker } from '../components/CoverArtPicker';
@@ -13,6 +18,7 @@ import { MetadataFields } from '../components/MetadataFields';
 import { MetadataImportPanel } from '../components/MetadataImportPanel';
 import { OutputFilenameSection } from '../components/OutputFilenameSection';
 import { Section } from '../components/Section';
+import { Select } from '../components/Select';
 import { useJob } from '../hooks/useJob';
 import { getTagFilename, useOutputFilename } from '../hooks/useOutputFilename';
 import { useTagReader } from '../hooks/useTagReader';
@@ -39,10 +45,18 @@ const getChangedTags = ({ tags, originalTags }: Track): Partial<ID3Metadata> =>
     ),
   );
 
+type ReplayGain = 'keep' | 'track' | 'album' | 'remove';
+
+const supportsReplayGain = ({ name }: File) => {
+  const format = TAGGABLE_FORMATS[splitFilename(name).extension.toLowerCase()];
+  return format !== undefined && FORMAT_CONFIG[format].supportsReplayGain;
+};
+
 export function RetagTool({ onReset }: ToolProps) {
   const [tracks, setTracks] = useState<Track[]>([]);
   // Applies to all tracks
   const [newCover, setNewCover] = useState<CoverChange<Blob>>('keep');
+  const [replayGain, setReplayGain] = useState<ReplayGain>('keep');
   const reader = useTagReader();
   const donor = useTagSource();
   const job = useJob();
@@ -61,6 +75,7 @@ export function RetagTool({ onReset }: ToolProps) {
   const selectFiles = async (files: File[]) => {
     job.clear();
     setNewCover('keep');
+    setReplayGain('keep');
     filename.setCustomName(null);
     setTracks(files.map((file) => createTrack(file, null)));
     const results = await reader.read(files);
@@ -102,6 +117,50 @@ export function RetagTool({ onReset }: ToolProps) {
       })),
     );
 
+  const allFiles = tracks.map(({ file }) => file);
+  const gainFiles = allFiles.filter(supportsReplayGain);
+
+  /** Measure the files first, as the album gain is needed to save any of them. */
+  const measureFiles = async ({ signal, onProgress }: BatchJobOptions) => {
+    // Files that can't store the album gain are still a part of the album.
+    const measuredFiles = replayGain === 'album' ? allFiles : gainFiles;
+    // They run one after another.
+    const files = measuredFiles.map((file, i) => ({
+      file,
+      loudness: measureLoudness(file, {
+        signal,
+        onProgress: ({ percent }) =>
+          onProgress?.({
+            percent: Math.round(
+              ((i + percent / 100) / measuredFiles.length) * 100,
+            ),
+            currentFile: i + 1,
+            totalFiles: measuredFiles.length,
+          }),
+      }),
+    }));
+    const results = await Promise.allSettled(
+      files.map(({ loudness }) => loudness),
+    );
+    signal?.throwIfAborted();
+    if (replayGain !== 'album') return { files, album: null };
+
+    const failed = measuredFiles.filter(
+      (_, i) => results[i]?.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      throw new Error(
+        `Could not measure ${failed.map(({ name }) => name).join(', ')}, so the album gain would be wrong. Leave out these files or only add the track gain.`,
+      );
+    }
+    const album = combineLoudness(
+      results.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      ),
+    );
+    return { files, album };
+  };
+
   const submit = () => {
     if (!firstTrack) {
       job.showError('Please choose a file to edit.');
@@ -114,9 +173,30 @@ export function RetagTool({ onReset }: ToolProps) {
         ? `${tagFilename}.${splitFilename(file.name).extension}`
         : file.name;
     };
-    job.run(async (batchJob) => {
+    job.run(async ({ signal, onProgress }) => {
+      const isMeasuring = replayGain === 'track' || replayGain === 'album';
+      // Saving takes almost no time compared to measuring.
+      const measured = isMeasuring
+        ? await measureFiles({
+            signal,
+            onProgress: (progress) =>
+              onProgress?.({ ...progress, percent: progress.percent * 0.9 }),
+          })
+        : null;
+
+      const getReplayGain = async (file: File) => {
+        if (!supportsReplayGain(file) || replayGain === 'keep') return 'keep';
+        const loudness = measured?.files.find(
+          (entry) => entry.file === file,
+        )?.loudness;
+        // Fails if measuring did, so the file is reported.
+        return loudness
+          ? { track: await loudness, album: measured?.album ?? null }
+          : 'remove';
+      };
+
       const result = await processFiles(
-        tracks.map(({ file }) => file),
+        allFiles,
         'retagged.zip',
         async (file, fileJob, i) => {
           const track = tracks[i] ?? firstTrack;
@@ -124,11 +204,21 @@ export function RetagTool({ onReset }: ToolProps) {
             file,
             getChangedTags(track),
             newCover,
+            await getReplayGain(file),
             fileJob,
           );
           return { blob, filename: getOutputFilename(track) };
         },
-        batchJob,
+        {
+          signal,
+          onProgress: (progress) =>
+            onProgress?.({
+              ...progress,
+              percent: measured
+                ? 90 + progress.percent * 0.1
+                : progress.percent,
+            }),
+        },
       );
       return {
         result,
@@ -149,12 +239,12 @@ export function RetagTool({ onReset }: ToolProps) {
         <div className="convert-files-grid">
           <FileDropzone
             label="Select files to edit"
-            files={tracks.map(({ file }) => file)}
+            files={allFiles}
             kind="taggable"
             multiple
             small
             cta="Files to edit"
-            hint="MP3, FLAC, M4A, OGG, or Opus"
+            hint="MP3, FLAC, M4A, M4B, OGG, or Opus"
             onFiles={selectFiles}
             onReject={job.showError}
           />
@@ -215,6 +305,37 @@ export function RetagTool({ onReset }: ToolProps) {
           {isBatch
             ? 'Changes apply to every file. Fields with different values stay as they are until you edit them.'
             : 'Existing metadata is prefilled from the file. The audio is not re-encoded.'}
+        </p>
+        <div className="options-grid replay-gain">
+          <Select<ReplayGain>
+            label="ReplayGain"
+            value={replayGain}
+            groups={[
+              {
+                options: [
+                  { value: 'keep', label: 'Keep existing' },
+                  { value: 'track', label: 'Add track gain' },
+                  ...(isBatch
+                    ? [
+                        {
+                          value: 'album' as const,
+                          label: 'Add track and album gain',
+                        },
+                      ]
+                    : []),
+                  { value: 'remove', label: 'Remove' },
+                ],
+              },
+            ]}
+            onChange={setReplayGain}
+            disabled={gainFiles.length === 0}
+          />
+        </div>
+        <p className="hint">
+          Lets players play all files, or albums, equally loud without changing
+          the audio.
+          {gainFiles.length < tracks.length &&
+            ' Not available for M4A and M4B files.'}
         </p>
       </Section>
 

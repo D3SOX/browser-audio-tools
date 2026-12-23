@@ -17,8 +17,8 @@ import { useJob } from '../hooks/useJob';
 import { useSettings } from '../hooks/useSettings';
 import { useWaveform } from '../hooks/useWaveform';
 import { DEFAULT_BITRATE, type ToolProps } from '../types';
-import { formatTime } from '../utils/formatTime';
 import { splitFilename } from '../utils/splitFilename';
+import { formatTime, parseTime } from '../utils/time';
 
 type Settings = Pick<
   TrimOptions,
@@ -58,22 +58,6 @@ function createRegionContent(): HTMLElement {
   const div = document.createElement('div');
   div.style.cssText = 'position: absolute; inset: 0; pointer-events: none;';
   return div;
-}
-
-function parseTime(str: string): number | null {
-  // Parse formats like "1:23.45" or "83.45" or "83"
-  const colonMatch = str.match(/^(\d+):(\d{1,2})(?:\.(\d{1,2}))?$/);
-  if (colonMatch) {
-    const mins = parseInt(colonMatch[1] ?? '0', 10);
-    const secs = parseInt(colonMatch[2] ?? '0', 10);
-    const ms = colonMatch[3] ? parseInt(colonMatch[3].padEnd(2, '0'), 10) : 0;
-    return mins * 60 + secs + ms / 100;
-  }
-  const numMatch = str.match(/^(\d+(?:\.\d*)?)$/);
-  if (numMatch) {
-    return parseFloat(numMatch[1] ?? '');
-  }
-  return null;
 }
 
 export function TrimTool({ onReset }: ToolProps) {

@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from 'bun:test';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -66,6 +66,30 @@ class NativeFFmpeg {
     );
   }
 
+  async createDir(path: string) {
+    await mkdir(join(dir, path));
+  }
+
+  async mount(
+    _type: string,
+    { blobs }: { blobs: { name: string; data: Blob }[] },
+    path: string,
+  ) {
+    for (const { name, data } of blobs) {
+      await Bun.write(join(dir, path, name), data);
+    }
+  }
+
+  async unmount(path: string) {
+    for (const name of await readdir(join(dir, path))) {
+      await Bun.file(join(dir, path, name)).delete();
+    }
+  }
+
+  async deleteDir(path: string) {
+    await rmdir(join(dir, path));
+  }
+
   async readFile(path: string) {
     return Bun.file(join(dir, path)).bytes();
   }
@@ -105,7 +129,10 @@ class NativeFFmpeg {
   }
 }
 
-mock.module('@ffmpeg/ffmpeg', () => ({ FFmpeg: NativeFFmpeg }));
+mock.module('@ffmpeg/ffmpeg', () => ({
+  FFmpeg: NativeFFmpeg,
+  FFFSType: { WORKERFS: 'WORKERFS' },
+}));
 mock.module('./ffmpegCore', () => ({
   getCoreURLs: async () => ({ coreURL: 'core', wasmURL: 'wasm' }),
 }));
@@ -143,13 +170,17 @@ async function ffmpeg(...args: string[]) {
   if (exitCode !== 0) throw new Error(stderr.toString());
 }
 
-const load = (name: string) => Bun.file(join(fixtures, name)).bytes();
+const toFile = (data: Uint8Array | string, name: string) =>
+  new File([data as Uint8Array<ArrayBuffer>], name);
+const loadBytes = (name: string) => Bun.file(join(fixtures, name)).bytes();
+const load = async (name: string) => toFile(await loadBytes(name), name);
 
 type Inspected = {
   codec_name: string;
   bits_per_raw_sample?: string;
   sample_rate: string;
   channels: number;
+  channel_layout?: string;
   duration: string;
 };
 
@@ -196,7 +227,7 @@ async function getLoudness(data: Uint8Array) {
 }
 
 const readTags = async (data: Uint8Array, filename: string) => {
-  const { tags, cover } = await lib.readTags(data.slice(), filename);
+  const { tags, cover } = await lib.readTags(toFile(data, filename));
   return { tags, cover: cover && [...cover] };
 };
 
@@ -241,9 +272,43 @@ await ffmpeg(
 );
 await ffmpeg(...'-i stereo.flac -c:a pcm_f32le float.wav'.split(' '));
 await ffmpeg(...'-i stereo.flac -ac 1 -t 1 mono.wav'.split(' '));
+// AC-3 calls its layout "5.1(side)", which some encoders don't take.
+await ffmpeg(
+  ...'-i stereo.flac -af pan=5.1(side)|FL=c0|FR=c1|FC=c0|LFE=c0|SL=c0|SR=c1 surround.ac3'.split(
+    ' ',
+  ),
+);
 
-const cover = [...(await load('cover.jpg'))];
+const cover = [...(await loadBytes('cover.jpg'))];
 const VIDEO = '-f lavfi -i testsrc=d=4:s=64x64 -i stereo.flac -c:v mpeg4';
+
+// Three chapters of a second or two
+await Bun.write(
+  join(fixtures, 'chapters.txt'),
+  `;FFMETADATA1
+${[
+  [0, 1, 'One'],
+  [1, 2, 'Two; #2 = "b"'],
+  [2, 4, 'Three'],
+]
+  .map(
+    ([start, end, title]) =>
+      `[CHAPTER]\nTIMEBASE=1/1\nSTART=${start}\nEND=${end}\ntitle=${String(title).replace(/[=;#]/g, '\\$&')}\n`,
+  )
+  .join('')}`,
+);
+await ffmpeg(
+  ...'-i tagged.m4a -i chapters.txt -map 0 -map_chapters 1 -c copy -disposition:v attached_pic book.m4b'.split(
+    ' ',
+  ),
+);
+
+/** The chapters as "start-end title", rounded to tenths of a second */
+const getChapters = async (data: Uint8Array, name: string) =>
+  (await lib.readChapters(toFile(data, name))).map(
+    ({ title, start, end }) =>
+      `${Number(start.toFixed(1))}-${Number(end.toFixed(1))} ${title}`,
+  );
 
 const convert = async (
   name: string,
@@ -253,7 +318,6 @@ const convert = async (
 ) =>
   lib.convertAudio(
     await load(name),
-    name,
     {
       format,
       bitrate: '320k',
@@ -278,7 +342,7 @@ const TRIM_OPTIONS: TrimOptions = {
 };
 
 const trim = async (name: string, options: Partial<TrimOptions>) =>
-  lib.trimAudio(await load(name), name, { ...TRIM_OPTIONS, ...options });
+  lib.trimAudio(await load(name), { ...TRIM_OPTIONS, ...options });
 
 // Ogg covers are embedded by the library, as ffmpeg has no option for it.
 await Bun.write(
@@ -288,6 +352,10 @@ await Bun.write(
 await Bun.write(
   join(fixtures, 'tagged.opus'),
   (await convert('tagged.flac', 'opus')).data,
+);
+await Bun.write(
+  join(fixtures, 'tagged.aiff'),
+  (await convert('tagged.flac', 'aiff')).data,
 );
 
 beforeEach(() => {
@@ -360,7 +428,7 @@ describe('convert', () => {
           format,
           {},
           {
-            source: { data: await load(source), filename: source },
+            source: await load(source),
             tags: { title: 'New', genre: '' },
           },
         );
@@ -384,7 +452,7 @@ describe('convert', () => {
         );
         expect(await readTags(data, filename)).toEqual({
           tags: { ...TAGS, artist: 'Other' },
-          cover: [...(await load('cover2.png'))],
+          cover: [...(await loadBytes('cover2.png'))],
         });
       }
     },
@@ -394,6 +462,19 @@ describe('convert', () => {
     await ffmpeg(...`${VIDEO} video.mp4`.split(' '));
     const { data } = await convert('video.mp4', 'mp3');
     expect((await inspect(data)).codec_name).toBe('mp3');
+  });
+
+  test.each([
+    ['opus', 6],
+    ['ogg', 6],
+    ['aac', 6],
+    ['flac', 6],
+    ['mp3', 2],
+  ] as const)('converts surround to %s', async (format, channels) => {
+    for (const loudness of [null, -23]) {
+      const { data } = await convert('surround.ac3', format, { loudness });
+      expect((await inspect(data)).channels).toBe(channels);
+    }
   });
 
   test('normalizes the loudness without changing the sample rate', async () => {
@@ -426,37 +507,89 @@ describe('noise', () => {
     async (prependNoise, noiseType) => {
       const { data, filename } = await lib.addNoiseAndConcat(
         await load('tagged.mp3'),
-        'tagged.mp3',
         {
           durationSeconds: 1,
           noiseVolume: 0.05,
           noiseType,
+          format: 'source',
           bitrate: '192k',
           prependNoise,
         },
       );
       const info = await inspect(data);
-      expect(info).toMatchObject({ sample_rate: '44100', channels: 2 });
+      expect(info).toMatchObject({
+        codec_name: 'mp3',
+        sample_rate: '44100',
+        channels: 2,
+      });
       expect(Number(info.duration)).toBeCloseTo(5, 0);
       expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
     },
   );
+
+  test.each([
+    ['hires.flac', 'source', 'flac', 2],
+    ['surround.ac3', 'flac', 'flac', 6],
+    ['surround.ac3', 'opus', 'opus', 6],
+  ] as const)('writes %s as %s', async (name, format, codec, channels) => {
+    for (const prependNoise of [true, false]) {
+      const { data, filename } = await lib.addNoiseAndConcat(await load(name), {
+        durationSeconds: 1,
+        noiseVolume: 0.05,
+        noiseType: 'pink',
+        format,
+        bitrate: '192k',
+        prependNoise,
+      });
+      expect(filename).toEndWith(`_noise.${codec}`);
+      expect(await inspect(data)).toMatchObject({
+        codec_name: codec,
+        channels,
+        ...(name === 'hires.flac' && { bits_per_raw_sample: '24' }),
+      });
+    }
+  });
 });
 
 describe('trim', () => {
-  test.each(['tagged.mp3', 'tagged.m4a', 'tagged.ogg', 'tagged.opus'])(
-    'copies the audio of %s with its tags and cover',
-    async (name) => {
-      const { data, filename } = await trim(name, { startTime: 1, endTime: 2 });
-      expect(Number((await inspect(data)).duration)).toBeCloseTo(1, 0);
-      expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
-      expect(
-        instances
-          .flatMap((instance) => instance.commands)
-          .some((args) => args.join(' ').includes('-c:a copy')),
-      ).toBe(true);
-    },
-  );
+  test.each([
+    'tagged.mp3',
+    'tagged.m4a',
+    'tagged.ogg',
+    'tagged.opus',
+    'tagged.aiff',
+  ])('copies the audio of %s with its tags and cover', async (name) => {
+    const { data, filename } = await trim(name, { startTime: 1, endTime: 2 });
+    expect(Number((await inspect(data)).duration)).toBeCloseTo(1, 0);
+    expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
+    expect(
+      instances
+        .flatMap((instance) => instance.commands)
+        .some((args) => args.join(' ').includes('-c:a copy')),
+    ).toBe(true);
+  });
+
+  test.each([
+    'tagged.mp3',
+    'tagged.m4a',
+    'tagged.ogg',
+    'tagged.opus',
+    'tagged.flac',
+  ])('changes tags of %s', async (name) => {
+    const tags = { title: 'Part', track: '2/3' };
+    const { data, filename } = await trim(name, { endTime: 2, tags });
+    expect(await readTags(data, filename)).toEqual({
+      tags: { ...TAGS, ...tags },
+      cover,
+    });
+  });
+
+  test.each(['voice.wma', 'voice.aac'])('adds tags to %s', async (name) => {
+    await ffmpeg('-i', 'stereo.flac', name);
+    const tags = { title: 'Part', artist: 'Artist', track: '2/3' };
+    const { data, filename } = await trim(name, { endTime: 2, tags });
+    expect((await readTags(data, filename)).tags).toMatchObject(tags);
+  });
 
   test('writes the new length to FLAC files', async () => {
     const { data } = await trim('tagged.flac', { startTime: 1, endTime: 2 });
@@ -538,24 +671,31 @@ test('finds silence between audio, but not at the start or end', async () => {
     "aevalsrc='0.2*sin(880*PI*t)*between(mod(t,3),1,3)':d=7",
     'pauses.wav',
   );
-  const middles = await lib.findSilences(
-    await load('pauses.wav'),
-    'pauses.wav',
-    { threshold: -50, duration: 0.5 },
-  );
+  const middles = await lib.findSilences(await load('pauses.wav'), {
+    threshold: -50,
+    duration: 0.5,
+  });
   expect(middles).toHaveLength(1);
   expect(middles[0]).toBeCloseTo(3.5, 1);
 });
 
 describe('merge', () => {
+  test('keeps surround', async () => {
+    const { data } = await lib.mergeAudio(
+      [await load('mono.wav'), await load('surround.ac3')],
+      { format: 'flac', bitrate: '320k', chapters: false },
+    );
+    expect((await inspect(data)).channel_layout).toBe('5.1(side)');
+  });
+
   test('uses the best format of all files', async () => {
     const { data } = await lib.mergeAudio(
       [
-        { data: await load('mono.wav'), filename: 'mono.wav' },
-        { data: await load('hires.flac'), filename: 'hires.flac' },
-        { data: await load('tagged.mp3'), filename: 'tagged.mp3' },
+        await load('mono.wav'),
+        await load('hires.flac'),
+        await load('tagged.mp3'),
       ],
-      { format: 'wav', bitrate: '320k' },
+      { format: 'wav', bitrate: '320k', chapters: false },
     );
     const info = await inspect(data);
     expect(info).toMatchObject({
@@ -571,6 +711,104 @@ describe('merge', () => {
   });
 });
 
+describe('chapters', () => {
+  const BOOK = ['0-1 One', '1-2 Two; #2 = "b"', '2-4 Three'];
+
+  test('stay when editing tags', async () => {
+    const { data, filename } = await lib.retagAudio(
+      await load('book.m4b'),
+      { title: 'New' },
+      'keep',
+    );
+    expect(filename).toBe('book_retagged.m4b');
+    expect(await getChapters(data, filename)).toEqual(BOOK);
+    expect(await readTags(data, filename)).toEqual({
+      tags: { ...TAGS, title: 'New' },
+      cover,
+    });
+  });
+
+  test('stay when converting, unlike the ones of the tag source', async () => {
+    for (const format of ['mp3', 'opus'] as const) {
+      const { data } = await convert('book.m4b', format);
+      expect(await getChapters(data, `a.${format}`)).toEqual(BOOK);
+    }
+    const { data: other } = await convert('stereo.flac', 'mp3', undefined, {
+      source: await load('book.m4b'),
+    });
+    expect(await getChapters(other, 'a.mp3')).toEqual([]);
+  });
+
+  // FFmpeg would move the second one to 1.5 seconds.
+  test('stay in place when editing tags of Ogg files', async () => {
+    const name = 'part.opus';
+    const { data } = await trim('book.m4b', { startTime: 1.5, format: 'opus' });
+    const { data: edited } = await lib.retagAudio(
+      toFile(data, name),
+      {},
+      'keep',
+    );
+    expect(await getChapters(edited, name)).toEqual([
+      '0-0.5 Two; #2 = "b"',
+      '0.5-2.5 Three',
+    ]);
+  });
+
+  test.each([
+    [0, 2, ['0-1 One', '1-2 Two; #2 = "b"']],
+    [1.5, 3, ['0-0.5 Two; #2 = "b"', '0.5-1.5 Three']],
+    // A single chapter is as long as the file.
+    [2, 4, []],
+  ])(
+    'move with the audio from %d to %d',
+    async (startTime, endTime, chapters) => {
+      for (const format of ['source', 'opus'] as const) {
+        const { data, filename } = await trim('book.m4b', {
+          startTime,
+          endTime,
+          format,
+        });
+        expect(await getChapters(data, filename)).toEqual(chapters);
+        expect(Number((await inspect(data)).duration)).toBeCloseTo(
+          endTime - startTime,
+          1,
+        );
+      }
+    },
+  );
+
+  test('start after noise in front', async () => {
+    const { data } = await lib.addNoiseAndConcat(await load('book.m4b'), {
+      durationSeconds: 1,
+      noiseVolume: 0.05,
+      noiseType: 'white',
+      format: 'source',
+      bitrate: '192k',
+      prependNoise: true,
+    });
+    expect((await getChapters(data, 'a.m4a')).at(-1)).toBe('3-5 Three');
+  });
+
+  test.each(['mp3', 'aac', 'opus', 'ogg', 'alac', 'aiff'] as const)(
+    'are added for every merged file to %s',
+    async (format) => {
+      // The headers of these two don't contain their exact length.
+      await ffmpeg(...'-i stereo.flac -b:a 96k raw.aac'.split(' '));
+      await ffmpeg(...'-i stereo.flac -q:a 4 -write_xing 0 raw.mp3'.split(' '));
+      const { data } = await lib.mergeAudio(
+        await Promise.all(['raw.aac', 'tagged.mp3', 'raw.mp3'].map(load)),
+        { format, bitrate: '128k', chapters: true },
+      );
+      const { ext } = lib.FORMAT_CONFIG[format];
+      expect(await getChapters(data, `a.${ext}`)).toEqual([
+        '0-4 raw',
+        `4-8 ${TAGS.title}`,
+        '8-12.1 raw',
+      ]);
+    },
+  );
+});
+
 describe('retag', () => {
   const extensions = ['mp3', 'flac', 'm4a', 'ogg', 'opus'];
 
@@ -578,7 +816,6 @@ describe('retag', () => {
     const name = `tagged.${ext}`;
     const { data } = await lib.retagAudio(
       await load(name),
-      name,
       { ...NO_TAGS, title: 'New', artist: 'Someone' },
       'keep',
     );
@@ -600,20 +837,125 @@ describe('retag', () => {
     const name = `tagged.${ext}`;
     const { data } = await lib.retagAudio(
       await load(name),
-      name,
       TAGS,
       await load('cover2.png'),
     );
     expect(await readTags(data, name)).toEqual({
       tags: TAGS,
-      cover: [...(await load('cover2.png'))],
+      cover: [...(await loadBytes('cover2.png'))],
     });
   });
 
   test.each(extensions)('removes the cover art of %s', async (ext) => {
     const name = `tagged.${ext}`;
-    const { data } = await lib.retagAudio(await load(name), name, {}, 'remove');
+    const { data } = await lib.retagAudio(await load(name), {}, 'remove');
     expect(await readTags(data, name)).toEqual({ tags: TAGS, cover: null });
+  });
+});
+
+describe('ReplayGain', () => {
+  const getGains = async (data: Uint8Array) => {
+    await Bun.write(join(fixtures, 'inspected'), data);
+    const { stdout } = Bun.spawnSync(
+      'ffprobe -v error -show_entries format_tags:stream_tags -of json inspected'.split(
+        ' ',
+      ),
+      { cwd: fixtures },
+    );
+    const { format, streams } = JSON.parse(stdout.toString());
+    return Object.fromEntries(
+      Object.entries({ ...format.tags, ...streams[0].tags }).filter(([key]) =>
+        /^(REPLAYGAIN|R128)_/.test(key),
+      ),
+    ) as Record<string, string>;
+  };
+
+  test.each(['mp3', 'flac', 'ogg', 'opus'])(
+    'is added to %s and removed again',
+    async (ext) => {
+      // Twice as loud as the tagged files, without their silence
+      await ffmpeg(...'-i stereo.flac -t 2 -af volume=2 loud.flac'.split(' '));
+      await ffmpeg(
+        ...'-i stereo.flac -i loud.flac -filter_complex concat=v=0:a=1 album.flac'.split(
+          ' ',
+        ),
+      );
+      const input = await load(`tagged.${ext}`);
+      const track = await lib.measureLoudness(input);
+      const album = lib.combineLoudness([
+        track,
+        await lib.measureLoudness(await load('loud.flac')),
+      ]);
+      const { data } = await lib.retagAudio(input, {}, 'keep', {
+        track,
+        album,
+      });
+      expect(await readTags(data, input.name)).toEqual({ tags: TAGS, cover });
+
+      const gains = await getGains(data);
+      const [trackLoudness, albumLoudness] = [
+        await getLoudness(await loadBytes('stereo.flac')),
+        await getLoudness(await loadBytes('album.flac')),
+      ];
+      expect(albumLoudness).toBeGreaterThan(trackLoudness + 2);
+      if (ext === 'opus') {
+        const { R128_TRACK_GAIN, R128_ALBUM_GAIN, ...rest } = gains;
+        expect(Number(R128_TRACK_GAIN) / 256).toBeCloseTo(
+          -23 - trackLoudness,
+          0,
+        );
+        expect(Number(R128_ALBUM_GAIN) / 256).toBeCloseTo(
+          -23 - albumLoudness,
+          0,
+        );
+        expect(rest).toEqual({});
+      } else {
+        const getNumber = (tag: string) => Number.parseFloat(gains[tag] ?? '');
+        expect(gains.REPLAYGAIN_TRACK_GAIN).toMatch(/^-?\d+\.\d\d dB$/);
+        expect(getNumber('REPLAYGAIN_TRACK_GAIN')).toBeCloseTo(
+          -18 - trackLoudness,
+          0,
+        );
+        expect(getNumber('REPLAYGAIN_ALBUM_GAIN')).toBeCloseTo(
+          -18 - albumLoudness,
+          0,
+        );
+        expect(getNumber('REPLAYGAIN_TRACK_PEAK')).toBeCloseTo(0.2, 1);
+        expect(getNumber('REPLAYGAIN_ALBUM_PEAK')).toBeCloseTo(0.4, 1);
+      }
+
+      const file = toFile(data, input.name);
+      const removed = await lib.retagAudio(file, {}, 'keep', 'remove');
+      expect(await getGains(removed.data)).toEqual({});
+      const louder = await lib.convertAudio(file, {
+        format: 'flac',
+        bitrate: '',
+        sampleRate: null,
+        channels: 'auto',
+        loudness: -14,
+      });
+      expect(await getGains(louder.data)).toEqual({});
+    },
+  );
+
+  test('uses the tags of Opus in .ogg files', async () => {
+    await ffmpeg(...'-i stereo.flac -c:a libopus opus.ogg'.split(' '));
+    const input = await load('opus.ogg');
+    const change = { track: await lib.measureLoudness(input), album: null };
+    const { data } = await lib.retagAudio(input, {}, 'keep', change);
+    expect(Object.keys(await getGains(data))).toEqual(['R128_TRACK_GAIN']);
+  });
+
+  test('leaves the volume of silence alone', async () => {
+    await ffmpeg(...'-f lavfi -i anullsrc=d=1 -c:a flac none.flac'.split(' '));
+    const input = await load('none.flac');
+    const track = await lib.measureLoudness(input);
+    const change = { track, album: null };
+    const { data } = await lib.retagAudio(input, {}, 'keep', change);
+    expect(await getGains(data)).toEqual({
+      REPLAYGAIN_TRACK_GAIN: '0.00 dB',
+      REPLAYGAIN_TRACK_PEAK: '0.000000',
+    });
   });
 });
 
@@ -621,11 +963,12 @@ describe('cover', () => {
   test('names the extracted file after its type', async () => {
     const tagged = await lib.retagAudio(
       await load('tagged.mp3'),
-      'a.mp3',
       TAGS,
       await load('cover2.png'),
     );
-    const { filename, mime } = await lib.extractCover(tagged.data, 'a.mp3');
+    const { filename, mime } = await lib.extractCover(
+      toFile(tagged.data, 'a.mp3'),
+    );
     expect({ filename, mime }).toEqual({
       filename: 'a_cover.png',
       mime: 'image/png',
@@ -637,10 +980,10 @@ describe('cover', () => {
     const input = await load('tagged.mp3');
 
     exec.mockResolvedValueOnce(1);
-    expect(await readTags(input, 'a.mp3')).toEqual({ tags: TAGS, cover: null });
+    expect(await lib.readTags(input)).toEqual({ tags: TAGS, cover: null });
 
     exec.mockResolvedValueOnce(1);
-    await expect(lib.extractCover(input, 'a.mp3')).rejects.toThrow(
+    await expect(lib.extractCover(input)).rejects.toThrow(
       'FFmpeg failed with exit code 1',
     );
   });
@@ -653,27 +996,38 @@ describe('cover', () => {
       throw new Error('called FFmpeg.terminate()');
     });
     await expect(
-      lib.readTags(await load('tagged.mp3'), 'a.mp3', {
+      lib.readTags(await load('tagged.mp3'), {
         signal: controller.signal,
       }),
     ).rejects.toThrow('aborted');
   });
 
   test('reports missing cover art', async () => {
-    await expect(
-      lib.extractCover(await load('mono.wav'), 'mono.wav'),
-    ).rejects.toThrow('No embedded cover art found.');
+    await expect(lib.extractCover(await load('mono.wav'))).rejects.toThrow(
+      'No embedded cover art found.',
+    );
   });
 });
 
 describe('jobs', () => {
+  test('read files from the disk that are too large for the memory', async () => {
+    const file = await load('tagged.mp3');
+    const mount = spyOn(NativeFFmpeg.prototype, 'mount');
+    await lib.readTags(file);
+    expect(mount).not.toHaveBeenCalled();
+    Object.defineProperty(file, 'size', { value: 2 * 1024 ** 3 });
+    expect((await lib.readTags(file)).tags).toEqual(TAGS);
+    expect(mount).toHaveBeenCalledTimes(1);
+    mount.mockRestore();
+  });
+
   test('run one at a time', async () => {
     await Promise.all([1, 2, 3].map(() => convert('mono.wav', 'flac')));
     expect(Math.max(...instances.map(({ maxRunning }) => maxRunning))).toBe(1);
   });
 
   test('a failed job does not block the next one', async () => {
-    const failing = lib.convertAudio(new Uint8Array(100), 'broken.mp3', {
+    const failing = lib.convertAudio(toFile('broken', 'broken.mp3'), {
       format: 'wav',
       bitrate: '320k',
       sampleRate: null,
@@ -689,12 +1043,12 @@ describe('jobs', () => {
     const count = instances.length;
     const running = lib.addNoiseAndConcat(
       await load('stereo.flac'),
-      'stereo.flac',
       {
         // Would take minutes
         durationSeconds: 1_000_000,
         noiseVolume: 0.05,
         noiseType: 'pink',
+        format: 'mp3',
         bitrate: '320k',
         prependNoise: false,
       },
@@ -712,7 +1066,7 @@ describe('jobs', () => {
     const controller = new AbortController();
     const count = instances.length;
     const running = convert('stereo.flac', 'mp3');
-    const waiting = lib.readTags(await load('mono.wav'), 'mono.wav', {
+    const waiting = lib.readTags(await load('mono.wav'), {
       signal: controller.signal,
     });
     controller.abort();

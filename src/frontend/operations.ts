@@ -34,18 +34,19 @@ export const OPERATIONS: Record<Operation, OperationInfo> = {
     label: 'Split File',
     title: 'Split audio into tracks',
     description:
-      'Split a recording, mix, or album into separate files, at silent parts or wherever you want.',
+      'Split a recording, mix, audiobook, or album into separate files, by a tracklist, CUE sheet, chapters, silent parts, or wherever you want.',
   },
   merge: {
     label: 'Merge Files',
     title: 'Merge audio files',
-    description: 'Join several audio files into one, in any order.',
+    description:
+      'Join several audio files into one, in any order, with optional chapters.',
   },
   retag: {
     label: 'Edit Tags',
     title: 'Edit audio tags and cover art',
     description:
-      'Edit the tags and cover art of MP3, FLAC, M4A, OGG, and Opus files, one by one or as an album, without re-encoding.',
+      'Edit the tags and cover art of MP3, FLAC, M4A, M4B, OGG, and Opus files, one by one or as an album, without re-encoding.',
   },
   noise: {
     label: 'Noise + Track',

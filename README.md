@@ -6,14 +6,15 @@ Client-side audio utilities built with Bun, Astro, and React. All processing run
 
 - Convert audio and video files, with optional loudness normalization and tag editing
 - Trim audio with optional fades and silence removal
-- Split a file at silent parts or any position
-- Merge several files into one
-- Edit tags and cover art of MP3, FLAC, M4A, OGG, and Opus files, one by one or as an album
+- Split a file by a tracklist, CUE sheet, chapters, silent parts, or at any position
+- Merge several files into one, with optional chapters
+- Edit tags and cover art of MP3, FLAC, M4A, M4B, OGG, and Opus files, one by one or as an album
 - Add noise + concat
 - Extract embedded cover art
 - Generate waveform images as PNG or SVG
 - Batch processing with ZIP output
-- Installable as an app that works offline
+- Add or remove ReplayGain tags
+- Installable as an app that works offline and, with Chromium-based browsers, opens files from the file manager
 
 ## Development
 

@@ -22,6 +22,7 @@ const AUDIO_EXTENSIONS = [
   'oga',
   'opus',
   'm4a',
+  'm4b',
   'aac',
   'wma',
 ];
@@ -42,7 +43,7 @@ export const FILE_KINDS = {
   taggable: {
     accept: toAccept(Object.keys(TAGGABLE_FORMATS)),
     matches: (file) => getExtension(file) in TAGGABLE_FORMATS,
-    label: 'an MP3, FLAC, M4A, OGG, or Opus file',
+    label: 'an MP3, FLAC, M4A, M4B, OGG, or Opus file',
   },
 } satisfies Record<string, FileKindConfig>;
 

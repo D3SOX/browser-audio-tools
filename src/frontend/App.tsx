@@ -2,6 +2,7 @@ import { type ComponentType, useEffect, useState } from 'react';
 import { Footer } from './components/Footer';
 import { OperationPicker } from './components/OperationPicker';
 import { clearSettings } from './hooks/useSettings';
+import { OpenedFilesContext, onFilesOpened } from './openedFiles';
 import {
   getPageTitle,
   OPERATION_NAMES,
@@ -46,6 +47,19 @@ export default function App({ pageOperation }: AppProps) {
     Partial<Record<Operation, number>>
   >({});
 
+  // Every tool gets them when it is first shown, as any of them could be meant.
+  const [openedFiles, setOpenedFiles] = useState<
+    Partial<Record<Operation, File[]>>
+  >({});
+
+  useEffect(() => {
+    onFilesOpened((files) =>
+      setOpenedFiles(
+        Object.fromEntries(OPERATION_NAMES.map((name) => [name, files])),
+      ),
+    );
+  }, []);
+
   // Every tool has its own page, but switching doesn't load it, so files and
   // results stay.
   const changeOperation = (nextOperation: Operation) => {
@@ -81,20 +95,33 @@ export default function App({ pageOperation }: AppProps) {
       {OPERATION_NAMES.map((toolOperation) => {
         const Tool = TOOLS[toolOperation];
         const resetCount = resetCounts[toolOperation] ?? 0;
+        const files = openedFiles[toolOperation];
+        const isOpen = operation === toolOperation;
         return (
-          <div
-            key={`${toolOperation}-${resetCount}`}
-            hidden={operation !== toolOperation}
-          >
-            <Tool
-              onReset={() => {
-                clearSettings(toolOperation);
-                setResetCounts((prev) => ({
-                  ...prev,
-                  [toolOperation]: resetCount + 1,
-                }));
-              }}
-            />
+          <div key={`${toolOperation}-${resetCount}`} hidden={!isOpen}>
+            <OpenedFilesContext
+              value={
+                isOpen && files
+                  ? {
+                      files,
+                      onTake: () =>
+                        setOpenedFiles(
+                          ({ [toolOperation]: _, ...rest }) => rest,
+                        ),
+                    }
+                  : null
+              }
+            >
+              <Tool
+                onReset={() => {
+                  clearSettings(toolOperation);
+                  setResetCounts((prev) => ({
+                    ...prev,
+                    [toolOperation]: resetCount + 1,
+                  }));
+                }}
+              />
+            </OpenedFilesContext>
           </div>
         );
       })}

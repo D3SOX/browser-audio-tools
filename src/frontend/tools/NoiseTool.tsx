@@ -1,7 +1,17 @@
 import { useId, useState } from 'react';
-import { addNoise, type NoiseOptions, processFiles } from '../api';
+import {
+  addNoise,
+  FORMAT_CONFIG,
+  guessOutputFormat,
+  type NoiseOptions,
+  processFiles,
+} from '../api';
 import { ActionsSection } from '../components/ActionsSection';
-import { BitrateSelect } from '../components/EncodingSelects';
+import {
+  BitrateSelect,
+  CoverArtWarning,
+  FormatSelect,
+} from '../components/EncodingSelects';
 import { FileDropzone } from '../components/FileDropzone';
 import { FileList } from '../components/FileList';
 import { Section } from '../components/Section';
@@ -15,6 +25,7 @@ const DEFAULT_OPTIONS: NoiseOptions = {
   durationSeconds: 180,
   noiseVolume: 0.05,
   noiseType: 'pink',
+  format: 'source',
   bitrate: DEFAULT_BITRATE,
   prependNoise: false,
 };
@@ -39,6 +50,13 @@ export function NoiseTool({ onReset }: ToolProps) {
   const job = useJob();
   const durationId = useId();
   const volumeId = useId();
+
+  const formats = files.map(({ name }) =>
+    guessOutputFormat(options.format, name),
+  );
+  const isLossless =
+    formats.length > 0 &&
+    formats.every((format) => format && FORMAT_CONFIG[format].lossless);
 
   const submit = () => {
     if (files.length === 0) {
@@ -119,9 +137,17 @@ export function NoiseTool({ onReset }: ToolProps) {
             ]}
             onChange={(noiseType) => updateOptions({ noiseType })}
           />
+          <FormatSelect
+            value={options.format}
+            onChange={(format) => updateOptions({ format })}
+            original={{ value: 'source', label: 'Keep original' }}
+          />
           <BitrateSelect
             value={options.bitrate}
             onChange={(bitrate) => updateOptions({ bitrate })}
+            disabledReason={
+              isLossless && 'Bitrate is not applicable for lossless formats.'
+            }
           />
           <div className="switch-grid-cell">
             <Switch
@@ -136,6 +162,9 @@ export function NoiseTool({ onReset }: ToolProps) {
             </Switch>
           </div>
         </div>
+        {options.format !== 'source' && (
+          <CoverArtWarning format={options.format} />
+        )}
       </Section>
 
       <ActionsSection

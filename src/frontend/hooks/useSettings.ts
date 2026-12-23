@@ -1,17 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Operation } from '../operations';
+import { tryStorage } from '../utils/storage';
 
 const getKey = (operation: Operation) => `settings:${operation}`;
-
-// Browsers can block the storage. The tools then work without saved settings.
-function tryStorage<T>(access: () => T): T | null {
-  try {
-    return access();
-  } catch (error) {
-    console.warn('Saved settings are unavailable:', error);
-    return null;
-  }
-}
 
 /** The settings that were changed since the last reset */
 const readChanges = (operation: Operation): Record<string, unknown> =>

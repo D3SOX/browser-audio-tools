@@ -126,7 +126,13 @@ export function ActionsSection({
               {files.map((file) => (
                 <div key={file.url} className="preview-item">
                   <Preview file={file} />
-                  <span className="preview-name">{file.name}</span>
+                  <a
+                    href={file.url}
+                    download={file.name}
+                    className="preview-name"
+                  >
+                    {file.name}
+                  </a>
                 </div>
               ))}
             </div>

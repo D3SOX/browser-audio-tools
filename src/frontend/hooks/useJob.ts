@@ -80,7 +80,7 @@ export function useJob() {
           if (signal.aborted) return;
           setState((prev) => ({
             ...prev,
-            progress: percent,
+            progress: Math.round(percent),
             status:
               totalFiles > 1
                 ? `Processing file ${currentFile} of ${totalFiles}...`

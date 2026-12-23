@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const baseURL = 'http://localhost:4517';
+// Not "localhost", as the server would only listen on IPv6, while Firefox
+// sometimes tries IPv4.
+const baseURL = 'http://127.0.0.1:4517';
 
 // Runs the production build with the real FFmpeg core. `bun test` uses a native
 // FFmpeg instead.
@@ -18,7 +20,8 @@ export default defineConfig({
     { name: 'webkit', use: devices['Desktop Safari'] },
   ],
   webServer: {
-    command: 'bun run build && bun run preview --port 4517 --ignore-lock',
+    command:
+      'bun run build && bun run preview --host 127.0.0.1 --port 4517 --ignore-lock',
     url: baseURL,
     stdout: 'pipe',
   },

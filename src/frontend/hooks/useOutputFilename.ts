@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import type { ID3Metadata } from '../api';
+import { sanitizeFilename } from '../utils/splitFilename';
 
 /** "Artist - Title", or null if one of them is missing. */
 export function getTagFilename(tags: ID3Metadata): string | null {
   const parts = [tags.artist.trim(), tags.title.trim()];
   if (!parts.every(Boolean)) return null;
-  // Replace characters that Windows doesn't allow in filenames.
-  return parts.map((part) => part.replace(/[<>:"/\\|?*]/g, '_')).join(' - ');
+  return sanitizeFilename(parts.join(' - '));
 }
 
 /** Output filename without extension: typed in, from the tags, or a default. */
