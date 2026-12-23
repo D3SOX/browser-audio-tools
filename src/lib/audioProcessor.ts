@@ -1039,11 +1039,13 @@ function setTagsArgs(
  * stream, where FFmpeg also copies the ones of an Ogg input to.
  */
 const setOutputTagsArgs = (
-  format: OutputFormat,
+  format: OutputFormat | undefined,
   tags: Partial<ID3Metadata> = {},
 ): string[] => [
   ...setTagsArgs(tags),
-  ...(isOggFormat(format) ? setTagsArgs(tags, '-metadata:s:a:0') : []),
+  ...(format && isOggFormat(format)
+    ? setTagsArgs(tags, '-metadata:s:a:0')
+    : []),
 ];
 
 /** File extensions the tag editor can write. */
@@ -1641,18 +1643,22 @@ function createTrim(
     );
     if (isPassthrough || !format) {
       args.push('-c:a', 'copy');
+      // They store tags in an optional ID3v2 chunk.
+      if (['aac', 'aif', 'aiff'].includes(outputExt)) {
+        args.push('-write_id3v2', '1');
+      }
     } else {
       const filters = getTrimFilters(options, duration);
       if (filters.length > 0) args.push('-af', filters.join(','));
       args.push(...encoderArgs(format, source, options.bitrate));
     }
-    if (tagFormat) {
+    // Unlike M4A, plain AAC can't store a cover.
+    if (tagFormat && outputExt !== 'aac') {
       args.push(
         ...(await keepCoverArgs(ff, tempFile, tagFormat, inputPath, source)),
-        ...setOutputTagsArgs(tagFormat, options.tags),
       );
     }
-    args.push('-y', outputPath);
+    args.push(...setOutputTagsArgs(tagFormat, options.tags), '-y', outputPath);
 
     const logs = await exec(ff, args, onProgress);
     return {

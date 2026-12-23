@@ -117,20 +117,25 @@ export function RetagTool({ onReset }: ToolProps) {
       })),
     );
 
-  const gainFiles = tracks.map(({ file }) => file).filter(supportsReplayGain);
+  const allFiles = tracks.map(({ file }) => file);
+  const gainFiles = allFiles.filter(supportsReplayGain);
 
-  /** Measure all files, as the album gain needs them before saving the first. */
+  /** Measure the files first, as the album gain is needed to save any of them. */
   const measureFiles = async ({ signal, onProgress }: BatchJobOptions) => {
+    // Files that can't store the album gain are still a part of the album.
+    const measuredFiles = replayGain === 'album' ? allFiles : gainFiles;
     // They run one after another.
-    const files = gainFiles.map((file, i) => ({
+    const files = measuredFiles.map((file, i) => ({
       file,
       loudness: measureLoudness(file, {
         signal,
         onProgress: ({ percent }) =>
           onProgress?.({
-            percent: Math.round(((i + percent / 100) / gainFiles.length) * 100),
+            percent: Math.round(
+              ((i + percent / 100) / measuredFiles.length) * 100,
+            ),
             currentFile: i + 1,
-            totalFiles: gainFiles.length,
+            totalFiles: measuredFiles.length,
           }),
       }),
     }));
@@ -140,7 +145,7 @@ export function RetagTool({ onReset }: ToolProps) {
     signal?.throwIfAborted();
     if (replayGain !== 'album') return { files, album: null };
 
-    const failed = gainFiles.filter(
+    const failed = measuredFiles.filter(
       (_, i) => results[i]?.status === 'rejected',
     );
     if (failed.length > 0) {
@@ -191,7 +196,7 @@ export function RetagTool({ onReset }: ToolProps) {
       };
 
       const result = await processFiles(
-        tracks.map(({ file }) => file),
+        allFiles,
         'retagged.zip',
         async (file, fileJob, i) => {
           const track = tracks[i] ?? firstTrack;
@@ -234,7 +239,7 @@ export function RetagTool({ onReset }: ToolProps) {
         <div className="convert-files-grid">
           <FileDropzone
             label="Select files to edit"
-            files={tracks.map(({ file }) => file)}
+            files={allFiles}
             kind="taggable"
             multiple
             small

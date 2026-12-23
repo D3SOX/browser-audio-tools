@@ -353,6 +353,10 @@ await Bun.write(
   join(fixtures, 'tagged.opus'),
   (await convert('tagged.flac', 'opus')).data,
 );
+await Bun.write(
+  join(fixtures, 'tagged.aiff'),
+  (await convert('tagged.flac', 'aiff')).data,
+);
 
 beforeEach(() => {
   for (const instance of instances) instance.commands = [];
@@ -548,19 +552,22 @@ describe('noise', () => {
 });
 
 describe('trim', () => {
-  test.each(['tagged.mp3', 'tagged.m4a', 'tagged.ogg', 'tagged.opus'])(
-    'copies the audio of %s with its tags and cover',
-    async (name) => {
-      const { data, filename } = await trim(name, { startTime: 1, endTime: 2 });
-      expect(Number((await inspect(data)).duration)).toBeCloseTo(1, 0);
-      expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
-      expect(
-        instances
-          .flatMap((instance) => instance.commands)
-          .some((args) => args.join(' ').includes('-c:a copy')),
-      ).toBe(true);
-    },
-  );
+  test.each([
+    'tagged.mp3',
+    'tagged.m4a',
+    'tagged.ogg',
+    'tagged.opus',
+    'tagged.aiff',
+  ])('copies the audio of %s with its tags and cover', async (name) => {
+    const { data, filename } = await trim(name, { startTime: 1, endTime: 2 });
+    expect(Number((await inspect(data)).duration)).toBeCloseTo(1, 0);
+    expect(await readTags(data, filename)).toEqual({ tags: TAGS, cover });
+    expect(
+      instances
+        .flatMap((instance) => instance.commands)
+        .some((args) => args.join(' ').includes('-c:a copy')),
+    ).toBe(true);
+  });
 
   test.each([
     'tagged.mp3',
@@ -575,6 +582,13 @@ describe('trim', () => {
       tags: { ...TAGS, ...tags },
       cover,
     });
+  });
+
+  test.each(['voice.wma', 'voice.aac'])('adds tags to %s', async (name) => {
+    await ffmpeg('-i', 'stereo.flac', name);
+    const tags = { title: 'Part', artist: 'Artist', track: '2/3' };
+    const { data, filename } = await trim(name, { endTime: 2, tags });
+    expect((await readTags(data, filename)).tags).toMatchObject(tags);
   });
 
   test('writes the new length to FLAC files', async () => {

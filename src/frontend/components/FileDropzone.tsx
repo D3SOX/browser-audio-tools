@@ -23,7 +23,7 @@ type FileDropzoneProps = {
   secondary?: boolean;
   cta?: string;
   hint?: string;
-  /** Shown with the selected files when a new selection adds to them. */
+  /** Set when a new selection adds to the files. Shown with them. */
   addMoreHint?: string;
   onFiles: (files: File[]) => void;
   /** Called after onFiles when some files have the wrong type. */
@@ -79,8 +79,8 @@ export function FileDropzone({
   useEffect(() => {
     if (secondary || !openedFiles) return;
     openedFiles.onTake();
-    // Files chosen in the meantime are the newer choice.
-    if (!hasFiles) addFiles(openedFiles.files);
+    // They would replace files that were chosen in the meantime.
+    if (!hasFiles || addMoreHint) addFiles(openedFiles.files);
   });
 
   // The main dropzone takes files dropped anywhere on the page. Otherwise the
