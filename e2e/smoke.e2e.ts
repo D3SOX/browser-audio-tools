@@ -100,16 +100,19 @@ test('opens files that other apps share', async ({ page, browserName }) => {
   await page.evaluate(() => {
     document.body.insertAdjacentHTML(
       'beforeend',
-      '<form action="/share" method="post" enctype="multipart/form-data"><input type="file" name="files"></form>',
+      '<form action="/share" method="post" enctype="multipart/form-data"><input type="file" name="files" multiple></form>',
     );
   });
-  await page.locator('form input').setInputFiles({
-    name: 'Vidéo & 1.wav',
-    mimeType: 'audio/wav',
-    buffer: createWav(),
-  });
+  const names = ['Vidéo & 2.wav', 'a.wav', '1.wav'];
+  await page.locator('form input').setInputFiles(
+    names.map((name) => ({
+      name,
+      mimeType: 'audio/wav',
+      buffer: createWav(),
+    })),
+  );
   await page.locator('form').evaluate((form: HTMLFormElement) => form.submit());
-  await expect(visible(page, '.file-name')).toHaveText('Vidéo & 1.wav');
+  await expect(visible(page, '.file-list-name')).toHaveText(names);
   expect(new URL(page.url()).search).toBe('');
 });
 

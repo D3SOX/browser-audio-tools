@@ -72,40 +72,56 @@ export type TempFile = (extension: string) => string;
 type AddInput = (file: Blob, filename?: string) => Promise<string>;
 
 /**
- * Run a job with exclusive access to an FFmpeg instance. Each one has a single
- * worker and file system, so overlapping jobs would mix up progress events and
- * could delete each other's files. Other jobs use other instances or wait.
+ * Run a job that loads files into memory once there is room for them. It must
+ * not wait for another one, which could be waiting for it.
  */
-export async function withFFmpeg<T>(
+export async function withMemory<T>(
   inputs: File[],
   signal: AbortSignal | undefined,
-  job: (ff: FFmpeg, tempFile: TempFile, addInput: AddInput) => Promise<T>,
+  job: () => Promise<T>,
 ): Promise<T> {
   const bytes = inputs.reduce((sum, { size }) => sum + size, 0);
   await new Promise<void>((resolve) => {
     waitingJobs.push({ bytes, start: resolve });
     startJobs();
   });
-  let ff: FFmpeg | undefined;
   try {
     signal?.throwIfAborted();
-    ff = idleInstances.pop() ?? (await loadFFmpeg());
-    signal?.throwIfAborted();
-    return await runJob(ff, signal, job);
+    return await job();
   } finally {
     runningJobs -= 1;
     runningBytes -= bytes;
-    // Keep one for the next job, and more only while they are needed, as they
-    // never give back their memory. Cancelling a job terminates its instance.
-    if (ff?.loaded) {
-      if (waitingJobs.length > 0 || idleInstances.length === 0) {
-        idleInstances.push(ff);
-      } else {
-        ff.terminate();
-      }
-    }
     startJobs();
   }
+}
+
+/**
+ * Run a job with exclusive access to an FFmpeg instance. Each one has a single
+ * worker and file system, so overlapping jobs would mix up progress events and
+ * could delete each other's files. Other jobs use other instances or wait.
+ */
+export function withFFmpeg<T>(
+  inputs: File[],
+  signal: AbortSignal | undefined,
+  job: (ff: FFmpeg, tempFile: TempFile, addInput: AddInput) => Promise<T>,
+): Promise<T> {
+  return withMemory(inputs, signal, async () => {
+    const ff = idleInstances.pop() ?? (await loadFFmpeg());
+    try {
+      signal?.throwIfAborted();
+      return await runJob(ff, signal, job);
+    } finally {
+      // Keep one for the next job, and more only while they are needed, as they
+      // never give back their memory. Cancelling a job terminates its instance.
+      if (ff.loaded) {
+        if (waitingJobs.length > 0 || idleInstances.length === 0) {
+          idleInstances.push(ff);
+        } else {
+          ff.terminate();
+        }
+      }
+    }
+  });
 }
 
 async function runJob<T>(

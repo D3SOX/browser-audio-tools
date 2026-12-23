@@ -151,6 +151,7 @@ mock.module('./tagClient', () => import('./tagFiles'));
 const lib = await import('./audioProcessor');
 const { readTagContent } = await import('./tagFiles');
 const { getMetadata } = await import('./tags');
+const { withMemory } = await import('./ffmpegJobs');
 
 // --- Fixtures and inspection ---
 
@@ -1066,12 +1067,30 @@ test.each(['tagged.m4a', 'tagged.aiff', 'tagged.wav'])(
   },
 );
 
-test('does not load large videos to read their tags', async () => {
-  await ffmpeg(...`${VIDEO} large.mkv`.split(' '));
+test('reads the tags of large videos without loading them', async () => {
+  const tags = { title: 'Video', albumArtist: 'Various', track: '3/10' };
+  await ffmpeg(
+    ...`${VIDEO} -metadata title=Video -metadata album_artist=Various -metadata track=3/10 large.mkv`.split(
+      ' ',
+    ),
+  );
   const file = await load('large.mkv');
   expect(await readTagContent(file)).not.toBeNull();
   Object.defineProperty(file, 'size', { value: 1024 ** 3 });
   expect(await readTagContent(file)).toBeNull();
+
+  expect((await lib.readTags(file)).tags).toEqual({ ...NO_TAGS, ...tags });
+  const { data, filename } = await lib.convertAudio(file, {
+    format: 'mp3',
+    bitrate: '128k',
+    sampleRate: null,
+    channels: 'auto',
+    loudness: null,
+  });
+  expect((await readTags(data, filename)).tags).toEqual({
+    ...NO_TAGS,
+    ...tags,
+  });
 });
 
 describe('data without a field', () => {
@@ -1124,6 +1143,33 @@ describe('data without a field', () => {
       expect(lyrics).toEqual(['La la\nla']);
     },
   );
+
+  test('Opus files keep the types of images', async () => {
+    using file = await tagLib.open(await loadBytes('tagged.flac'));
+    const data = await loadBytes('cover2.png');
+    file.addPicture({ type: 'LeafletPage', mimeType: 'image/png', data });
+    file.save();
+    const input = toFile(file.getFileBuffer(), 'leaflet.flac');
+    const { data: opus } = await lib.convertAudio(input, {
+      format: 'opus',
+      bitrate: '128k',
+      sampleRate: null,
+      channels: 'auto',
+      loudness: null,
+    });
+    await Bun.write(join(fixtures, 'inspected'), opus);
+    const { stdout } = Bun.spawnSync(
+      'ffprobe -v error -select_streams v -show_entries stream_tags=comment -of csv=p=0 inspected'.split(
+        ' ',
+      ),
+      { cwd: fixtures },
+    );
+    expect(stdout.toString().trim().split('\n')).toEqual([
+      // FFmpeg has not set a type in this file.
+      'Other',
+      'Leaflet page',
+    ]);
+  });
 
   test('keeps the version of ID3 tags', async () => {
     for (const version of [3, 4] as const) {
@@ -1367,6 +1413,20 @@ describe('jobs', () => {
       jobs.map((file) => lib.measureLoudness(file)),
     );
     expect(most).toBe(1);
+
+    // What loads files without FFmpeg, such as editing tags, counts too.
+    let [loaded, mostLoaded] = [0, 0];
+    await Promise.all(
+      jobs.map((file) =>
+        withMemory([file], undefined, async () => {
+          loaded += 1;
+          mostLoaded = Math.max(mostLoaded, loaded);
+          await Bun.sleep(5);
+          loaded -= 1;
+        }),
+      ),
+    );
+    expect(mostLoaded).toBe(1);
   });
 
   test('a failed job does not block the next one', async () => {

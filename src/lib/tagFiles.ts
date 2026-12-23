@@ -1,10 +1,11 @@
-import type {
-  AudioFile,
-  FileType,
-  OpenOptions,
-  Picture,
-  PropertyMap,
-  TagLib,
+import {
+  type AudioFile,
+  type FileType,
+  type OpenOptions,
+  PICTURE_TYPE_VALUES,
+  type Picture,
+  type PropertyMap,
+  type TagLib,
 } from 'taglib-wasm';
 import { loadTagLib } from './taglib';
 import {
@@ -175,8 +176,7 @@ function encodePicture({
     return bytes;
   };
   const parts = [
-    // The app doesn't show other types, so only tell apart what players do.
-    toBytes(type === 'FrontCover' ? 3 : type === 'BackCover' ? 4 : 0),
+    toBytes(PICTURE_TYPE_VALUES[type]),
     toBytes(mimeBytes.length),
     mimeBytes,
     toBytes(descriptionBytes.length),

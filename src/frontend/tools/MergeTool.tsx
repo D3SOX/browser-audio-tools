@@ -49,7 +49,12 @@ const MERGE_FIELDS: TagField[] = [
   'genre',
 ];
 
-type Track = { id: number; file: File; content: FileTags | null };
+type Track = {
+  id: number;
+  file: File;
+  /** Undefined while reading them, null if that failed */
+  content?: FileTags | null;
+};
 
 /** Tags that all files have in common, which also describe the result */
 function getSharedTags(tracks: Track[]): ID3Metadata {
@@ -100,21 +105,23 @@ export function MergeTool({ onReset }: ToolProps) {
   const addFiles = (files: File[]) => {
     const newTracks = files.map((file): Track => {
       nextIdRef.current += 1;
-      return { id: nextIdRef.current, file, content: null };
+      return { id: nextIdRef.current, file };
     });
     changeTracks([...tracks, ...newTracks]);
     for (const { id, file } of newTracks) {
-      readTags(file).then(
-        (content) =>
+      readTags(file)
+        // Merging still works, only without suggesting the tags.
+        .catch((error) => {
+          console.warn(`Failed to read the tags of ${file.name}:`, error);
+          return null;
+        })
+        .then((content) =>
           setTracks((prev) =>
             prev.map((track) =>
               track.id === id ? { ...track, content } : track,
             ),
           ),
-        // Merging still works, only without suggesting the tags.
-        (error) =>
-          console.warn(`Failed to read the tags of ${file.name}:`, error),
-      );
+        );
     }
   };
 
@@ -282,6 +289,7 @@ export function MergeTool({ onReset }: ToolProps) {
       <ActionsSection
         job={job}
         submitLabel="Merge files"
+        disabled={tracks.some(({ content }) => content === undefined)}
         onSubmit={submit}
         onReset={onReset}
       />

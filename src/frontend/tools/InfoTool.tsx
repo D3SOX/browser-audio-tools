@@ -41,6 +41,8 @@ export function InfoTool({ onReset }: ToolProps) {
     setDetails(null);
     job.run(async (batchJob) => {
       const { details, spectrogram } = await analyzeAudio(file, batchJob);
+      // Another file could be selected by now.
+      batchJob.signal?.throwIfAborted();
       setDetails(details);
       return { result: spectrogram, status: 'Analyzed the file.' };
     });

@@ -32,7 +32,7 @@ export interface TagContent {
 
 export interface TagChanges {
   /** Copy the tags of another file first. */
-  content?: TagContent | null;
+  content?: TagContent;
   tags?: Partial<ID3Metadata>;
   cover?: CoverChange<Uint8Array>;
   /** Other tags to set or, without values, to remove */

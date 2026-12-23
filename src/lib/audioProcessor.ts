@@ -9,6 +9,7 @@ import {
   readText,
   type TempFile,
   withFFmpeg,
+  withMemory,
 } from './ffmpegJobs';
 import { readTagContent, writeTags } from './tagClient';
 import {
@@ -75,6 +76,8 @@ interface AudioInfo {
   /** FFmpeg's name of the container format */
   container: string;
   /** Names to show */
+  /** The most common tags, by the names that TagLib uses */
+  properties: Record<string, string[]>;
   containerName: string;
   codecName: string;
   /** Bits per second */
@@ -103,6 +106,7 @@ interface ProbeStream {
   extradata_hash?: string;
   duration?: string;
   disposition?: { attached_pic?: number };
+  tags?: Record<string, string>;
 }
 
 interface ProbeOutput {
@@ -112,6 +116,7 @@ interface ProbeOutput {
     format_long_name?: string;
     bit_rate?: string;
     duration?: string;
+    tags?: Record<string, string>;
   };
   chapters?: {
     start_time: string;
@@ -134,6 +139,21 @@ const STANDARD_LAYOUTS = [
 
 const getStandardLayout = (channels: number) =>
   STANDARD_LAYOUTS[channels - 1] ?? '7.1';
+
+/** FFmpeg's names of common tags, and what TagLib calls them */
+const TAG_NAMES = new Map([
+  ['title', 'title'],
+  ['artist', 'artist'],
+  ['album', 'album'],
+  ['album_artist', 'albumArtist'],
+  ['date', 'date'],
+  ['track', 'trackNumber'],
+  ['disc', 'discNumber'],
+  ['genre', 'genre'],
+  ['composer', 'composer'],
+  ['comment', 'comment'],
+  ['copyright', 'copyright'],
+]);
 
 const LOSSLESS_CODECS = /^(pcm_|flac$|alac$|wavpack$|ape$|tta$)/;
 
@@ -206,6 +226,14 @@ async function probe(
       end: Number(end_time),
     })),
     container: format?.format_name ?? '',
+    properties: Object.fromEntries(
+      Object.entries({ ...format?.tags, ...audio.tags }).flatMap(
+        ([key, value]) => {
+          const name = TAG_NAMES.get(key.toLowerCase());
+          return name ? [[name, [value]]] : [];
+        },
+      ),
+    ),
     containerName: format?.format_long_name ?? '',
     codecName: [audio.codec_long_name ?? codec, audio.profile]
       .filter(Boolean)
@@ -463,11 +491,11 @@ async function newTagsArgs(
   inputArgs: string[],
 ): Promise<string[]> {
   const args = [
-    // For files that only FFmpeg can read, its copy is better than nothing.
     // Without ":g", the chapters would lose their titles.
-    ...(content === null
-      ? []
-      : ['-map_metadata:g', '-1', '-map_metadata:s:a:0', '-1']),
+    '-map_metadata:g',
+    '-1',
+    '-map_metadata:s:a:0',
+    '-1',
     ...(format === 'mp3' ? ['-id3v2_version', '3'] : []),
   ];
   const picture =
@@ -581,18 +609,28 @@ async function extractCoverFile(
   return path;
 }
 
-/** Read all tags of a file, including cover art that only FFmpeg can read. */
+/**
+ * Read all tags of a file. FFmpeg reads cover art that TagLib can't, and the
+ * common tags of other files.
+ */
 async function readAllTags(
   ff: FFmpeg,
   tempFile: TempFile,
   input: File,
   getPath: () => string | Promise<string>,
-): Promise<TagContent | null> {
-  const content = await readTagContent(input);
-  if (!content || content.pictures) return content;
+): Promise<TagContent> {
+  let content = await readTagContent(input);
+  if (content?.pictures) return content;
   const path = await getPath();
+  const { coverIndex, properties } = await probe(ff, tempFile, path);
+  content ??= {
+    format: 'unknown',
+    properties,
+    pictures: null,
+    ratings: [],
+    lyrics: [],
+  };
   try {
-    const { coverIndex } = await probe(ff, tempFile, path);
     if (coverIndex === null) return content;
     const coverPath = await extractCoverFile(ff, tempFile, path, coverIndex);
     const cover = await readOutput(ff, coverPath, []);
@@ -700,13 +738,9 @@ export async function readTags(
   if (content?.pictures) return getTagInfo(content);
   return withFFmpeg([input], signal, async (ff, tempFile, addInput) => {
     const inputPath = await addInput(input, input.name);
-    // Fails for files without audio.
-    await probe(ff, tempFile, inputPath);
     const content = await readAllTags(ff, tempFile, input, () => inputPath);
     signal?.throwIfAborted();
-    return content
-      ? getTagInfo(content)
-      : { tags: getMetadata({}), cover: null };
+    return getTagInfo(content);
   });
 }
 
@@ -848,19 +882,25 @@ function getGainProperties(
   return properties;
 }
 
-/** Write a file again with the same audio and chapters, but without its tags. */
-const remux = (input: File, format: OutputFormat, signal?: AbortSignal) =>
+/** Change the tags of a copy that FFmpeg writes, with the same audio. */
+const retagCopy = (
+  input: File,
+  format: OutputFormat,
+  changes: TagChanges,
+  signal?: AbortSignal,
+) =>
   withFFmpeg([input], signal, async (ff, tempFile, addInput) => {
     const inputPath = await addInput(input, input.name);
     const source = await probe(ff, tempFile, inputPath);
     const content = await readAllTags(ff, tempFile, input, () => inputPath);
+    const tags = { ...changes, content };
     const outputPath = tempFile(getExtension(input.name));
     const args = ['-i', inputPath];
-    const tagsArgs = await newTagsArgs(ff, tempFile, format, { content }, args);
+    const tagsArgs = await newTagsArgs(ff, tempFile, format, tags, args);
     args.push('-map', '0:a', '-c:a', 'copy', ...tagsArgs);
     args.push(...keepChaptersArgs(format, source), '-y', outputPath);
     const logs = await exec(ff, args);
-    return { content, data: await readOutput(ff, outputPath, logs) };
+    return writeTags(await readOutput(ff, outputPath, logs), tags);
   });
 
 /**
@@ -889,18 +929,17 @@ export async function retagAudio(
       cover instanceof Blob ? new Uint8Array(await cover.arrayBuffer()) : cover,
     properties: getGainProperties(content.format === 'OPUS', replayGain),
   };
-  let data = new Uint8Array(await input.arrayBuffer());
-  const needsNewFile =
-    content.format === 'MP4'
-      ? isFragmentedMP4(data)
-      : cover !== 'keep' && !PICTURE_FORMATS.includes(content.format);
-  if (needsNewFile) {
-    const file = await remux(input, format, signal);
-    data = file.data as Uint8Array<ArrayBuffer>;
-    changes.content = file.content;
-  }
-  signal?.throwIfAborted();
-  const result = await writeTags(data, changes);
+  const needsCopy =
+    cover !== 'keep' && !PICTURE_FORMATS.includes(content.format);
+  const edited =
+    !needsCopy &&
+    (await withMemory([input], signal, async () => {
+      const data = new Uint8Array(await input.arrayBuffer());
+      if (content.format === 'MP4' && isFragmentedMP4(data)) return null;
+      signal?.throwIfAborted();
+      return writeTags(data, changes);
+    }));
+  const result = edited || (await retagCopy(input, format, changes, signal));
   onProgress?.({ percent: 100 });
   return {
     data: result,
@@ -987,13 +1026,15 @@ export function convertAudio(
   const { format, loudness, channels } = options;
   const config = FORMAT_CONFIG[format];
 
-  return withFFmpeg([input], signal, async (ff, tempFile, addInput) => {
+  const tagSource = tagging.source;
+  const inputs = tagSource ? [input, tagSource] : [input];
+
+  return withFFmpeg(inputs, signal, async (ff, tempFile, addInput) => {
     const inputPath = await addInput(input, input.name);
     const outputPath = tempFile(config.ext);
     const source = await probe(ff, tempFile, inputPath);
 
     const args = ['-i', inputPath];
-    const tagSource = tagging.source;
     const tags: TagChanges = {
       content: await readAllTags(ff, tempFile, tagSource ?? input, () =>
         tagSource ? addInput(tagSource, tagSource.name) : inputPath,
@@ -1217,7 +1258,7 @@ function createTrim(
   inputFilename: string,
   inputPath: string,
   source: AudioInfo,
-  content: TagContent | null,
+  content: TagContent,
 ): Trim<ProcessResult> {
   return async (options, onProgress) => {
     const duration = options.endTime - options.startTime;
