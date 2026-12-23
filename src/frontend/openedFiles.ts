@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { takeSharedFiles } from './sharedFiles';
 
 type LaunchQueue = {
   setConsumer: (
@@ -8,9 +9,14 @@ type LaunchQueue = {
 
 /**
  * Get the files that someone opens with the installed app, for example from the
- * file manager. Only Chromium-based browsers on desktops support this.
+ * file manager, or shares with it. Only Chromium-based browsers support this,
+ * the first one on desktops and the second one on Android.
  */
 export function onFilesOpened(callback: (files: File[]) => void) {
+  takeSharedFiles().then(
+    (files) => files.length > 0 && callback(files),
+    (error) => console.error('Could not read the shared files:', error),
+  );
   const { launchQueue } = window as Window & { launchQueue?: LaunchQueue };
   // Starting the app without a file also calls this.
   launchQueue?.setConsumer(async ({ files }) => {

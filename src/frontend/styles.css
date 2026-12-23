@@ -761,7 +761,7 @@ body::before {
 /* ===== Operation Picker ===== */
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(3, 1fr);
   gap: 0.75rem;
 }
 
@@ -1446,7 +1446,10 @@ input[type="text"]:disabled,
 }
 
 .cover-art-label {
-  display: block;
+  /* On one line with the labels of the fields next to it */
+  display: flex;
+  align-items: flex-end;
+  min-height: 2em;
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted);
@@ -1575,7 +1578,11 @@ input[type="text"]:disabled,
 /* ===== Responsive ===== */
 @media (max-width: 640px) {
   .tool-grid {
-    grid-template-columns: repeat(2, 1fr);
+    gap: 0.5rem;
+  }
+
+  .tool-card {
+    padding: 0.9rem 0.4rem;
   }
 
   .convert-files-grid {
@@ -2410,4 +2417,63 @@ input[type="text"]:disabled,
 button:focus:not(:focus-visible),
 a:focus:not(:focus-visible) {
   outline: none;
+}
+
+/* ===== File Info ===== */
+.file-analysis .result-preview img {
+  max-width: 100%;
+}
+
+.details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 0 1.75rem;
+  margin: 0 0 1rem;
+}
+
+.details-grid > :first-child {
+  grid-column: 1 / -1;
+}
+
+.details-grid > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+}
+
+.details-grid dt {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.details-grid dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+}
+
+/* ===== Page not found ===== */
+.not-found {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 1.25rem;
+  min-height: 70vh;
+  text-align: center;
+}
+
+.not-found .hero-title::after {
+  margin-inline: auto;
+}
+
+.not-found .hero-subtitle {
+  margin: 0;
+}
+
+.not-found .btn {
+  text-decoration: none;
 }

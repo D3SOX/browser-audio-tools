@@ -37,6 +37,36 @@ function Preview({ file }: { file: Job['files'][number] }) {
   );
 }
 
+/** Sends the results to other apps, in browsers that support it. */
+function ShareButton({ job }: { job: Job }) {
+  const files = job.files.map(
+    ({ blob, name, type }) => new File([blob], name, { type }),
+  );
+  if (!navigator.canShare?.({ files })) return null;
+
+  const share = async () => {
+    try {
+      await navigator.share({ files });
+    } catch (error) {
+      // Closing the dialog is not a failure.
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      console.error(error);
+      job.showError(
+        'Your browser could not share this. The files may be too many, too large, or of a type it does not allow. Download them instead.',
+      );
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="btn btn-secondary btn-small"
+      onClick={share}
+    >
+      Share
+    </button>
+  );
+}
+
 export function ActionsSection({
   job,
   submitLabel,
@@ -120,6 +150,7 @@ export function ActionsSection({
               </svg>
               {download.name}
             </a>
+            <ShareButton job={job} />
           </div>
           {download.type === 'application/zip' ? (
             <div className="result-preview batch-preview">

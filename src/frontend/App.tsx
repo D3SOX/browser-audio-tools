@@ -12,6 +12,7 @@ import {
 import './styles.css';
 import { ConvertTool } from './tools/ConvertTool';
 import { CoverTool } from './tools/CoverTool';
+import { InfoTool } from './tools/InfoTool';
 import { MergeTool } from './tools/MergeTool';
 import { NoiseTool } from './tools/NoiseTool';
 import { RetagTool } from './tools/RetagTool';
@@ -29,6 +30,7 @@ const TOOLS: Record<Operation, ComponentType<ToolProps>> = {
   noise: NoiseTool,
   visualize: VisualizeTool,
   cover: CoverTool,
+  info: InfoTool,
 };
 
 const findOperation = (name: string) =>

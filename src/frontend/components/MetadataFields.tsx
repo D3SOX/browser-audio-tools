@@ -6,7 +6,7 @@ const PLACEHOLDERS: Record<TagField, string> = {
   title: 'Track title',
   artist: 'Artist name',
   album: 'Album name',
-  albumArtist: 'e.g. Various Artists',
+  albumArtist: 'e.g. Various',
   year: 'e.g. 2024',
   track: 'e.g. 1',
   disc: 'e.g. 1',

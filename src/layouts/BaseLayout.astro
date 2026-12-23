@@ -7,8 +7,9 @@ const {
   description = 'Client-side audio utilities: convert, retag, trim, split, visualize, and more directly in your browser.',
 } = Astro.props;
 const ogImage = new URL('/og-image.png', Astro.site).href;
-// The build adds ".html", which the host redirects to the path without it.
-const path = Astro.url.pathname.replace(/\.html$/, '');
+// The build creates "/index.html" and "/trim.html", which the host redirects to
+// "/" and "/trim".
+const path = Astro.url.pathname.replace(/(index)?\.html$/, '');
 const canonicalUrl = new URL(path, Astro.site).href;
 ---
 

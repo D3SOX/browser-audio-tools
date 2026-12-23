@@ -30,11 +30,11 @@
   },
   "dependencies": {
     "@ffmpeg/core": "^0.13.0",
-    "@ffmpeg/core-mt": "^0.13.0",
     "@ffmpeg/ffmpeg": "^0.13.0",
     "client-zip": "^2.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "taglib-wasm": "^2.7.2",
     "wavesurfer.js": "^8.1.2"
   },
   "engines": {

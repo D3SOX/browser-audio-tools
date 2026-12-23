@@ -3,13 +3,12 @@ import {
   type BatchJobOptions,
   type CoverChange,
   combineLoudness,
+  createBatchProgress,
   type FileTags,
-  FORMAT_CONFIG,
   type ID3Metadata,
   measureLoudness,
   processFiles,
   retagAudio,
-  TAGGABLE_FORMATS,
 } from '../api';
 import { ActionsSection } from '../components/ActionsSection';
 import { CoverArtPicker } from '../components/CoverArtPicker';
@@ -46,11 +45,6 @@ const getChangedTags = ({ tags, originalTags }: Track): Partial<ID3Metadata> =>
   );
 
 type ReplayGain = 'keep' | 'track' | 'album' | 'remove';
-
-const supportsReplayGain = ({ name }: File) => {
-  const format = TAGGABLE_FORMATS[splitFilename(name).extension.toLowerCase()];
-  return format !== undefined && FORMAT_CONFIG[format].supportsReplayGain;
-};
 
 export function RetagTool({ onReset }: ToolProps) {
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -118,25 +112,15 @@ export function RetagTool({ onReset }: ToolProps) {
     );
 
   const allFiles = tracks.map(({ file }) => file);
-  const gainFiles = allFiles.filter(supportsReplayGain);
 
   /** Measure the files first, as the album gain is needed to save any of them. */
   const measureFiles = async ({ signal, onProgress }: BatchJobOptions) => {
-    // Files that can't store the album gain are still a part of the album.
-    const measuredFiles = replayGain === 'album' ? allFiles : gainFiles;
-    // They run one after another.
-    const files = measuredFiles.map((file, i) => ({
+    const reportProgress = createBatchProgress(allFiles.length, onProgress);
+    const files = allFiles.map((file, i) => ({
       file,
       loudness: measureLoudness(file, {
         signal,
-        onProgress: ({ percent }) =>
-          onProgress?.({
-            percent: Math.round(
-              ((i + percent / 100) / measuredFiles.length) * 100,
-            ),
-            currentFile: i + 1,
-            totalFiles: measuredFiles.length,
-          }),
+        onProgress: ({ percent }) => reportProgress(i, percent),
       }),
     }));
     const results = await Promise.allSettled(
@@ -145,9 +129,7 @@ export function RetagTool({ onReset }: ToolProps) {
     signal?.throwIfAborted();
     if (replayGain !== 'album') return { files, album: null };
 
-    const failed = measuredFiles.filter(
-      (_, i) => results[i]?.status === 'rejected',
-    );
+    const failed = allFiles.filter((_, i) => results[i]?.status === 'rejected');
     if (failed.length > 0) {
       throw new Error(
         `Could not measure ${failed.map(({ name }) => name).join(', ')}, so the album gain would be wrong. Leave out these files or only add the track gain.`,
@@ -185,7 +167,7 @@ export function RetagTool({ onReset }: ToolProps) {
         : null;
 
       const getReplayGain = async (file: File) => {
-        if (!supportsReplayGain(file) || replayGain === 'keep') return 'keep';
+        if (replayGain === 'keep') return 'keep';
         const loudness = measured?.files.find(
           (entry) => entry.file === file,
         )?.loudness;
@@ -304,7 +286,7 @@ export function RetagTool({ onReset }: ToolProps) {
         <p className="hint">
           {isBatch
             ? 'Changes apply to every file. Fields with different values stay as they are until you edit them.'
-            : 'Existing metadata is prefilled from the file. The audio is not re-encoded.'}
+            : 'Separate several artists or genres with a semicolon. Everything you do not change stays in the file.'}
         </p>
         <div className="options-grid replay-gain">
           <Select<ReplayGain>
@@ -328,14 +310,12 @@ export function RetagTool({ onReset }: ToolProps) {
               },
             ]}
             onChange={setReplayGain}
-            disabled={gainFiles.length === 0}
+            disabled={!firstTrack}
           />
         </div>
         <p className="hint">
           Lets players play all files, or albums, equally loud without changing
           the audio.
-          {gainFiles.length < tracks.length &&
-            ' Not available for M4A and M4B files.'}
         </p>
       </Section>
 

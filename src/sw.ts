@@ -6,6 +6,7 @@ import {
 } from '@vite-pwa/workbox-swkit/precaching';
 import { registerRoute } from '@vite-pwa/workbox-swkit/routing';
 import { NetworkOnly } from '@vite-pwa/workbox-swkit/strategies';
+import { SHARE_PATH, storeSharedFiles } from './frontend/sharedFiles';
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -27,6 +28,12 @@ registerRoute(
       },
     ],
   }),
+);
+
+registerRoute(
+  ({ url }) => url.pathname === SHARE_PATH,
+  ({ request }) => storeSharedFiles(request),
+  'POST',
 );
 
 addRoute();

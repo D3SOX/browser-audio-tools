@@ -1,0 +1,16 @@
+---
+import { SITE_NAME } from '../frontend/operations';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import '../frontend/styles.css';
+---
+
+<BaseLayout title={`Page not found – ${SITE_NAME}`}>
+  <meta slot="head" name="robots" content="noindex" />
+  <div class="app-wrapper">
+    <main class="app-container not-found">
+      <h1 class="hero-title">Page not found</h1>
+      <p class="hero-subtitle">There is nothing at this address.</p>
+      <a class="btn btn-primary" href="/">Go to all tools</a>
+    </main>
+  </div>
+</BaseLayout>

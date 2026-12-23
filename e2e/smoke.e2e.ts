@@ -30,14 +30,16 @@ function createWav(): Buffer {
 const visible = (page: Page, selector: string) =>
   page.locator(selector).filter({ visible: true });
 
-async function chooseFile(page: Page) {
+async function chooseFiles(page: Page, ...names: string[]) {
   const chooser = page.waitForEvent('filechooser');
   await visible(page, '.file-dropzone').first().click();
-  await (await chooser).setFiles({
-    name: 'tone.wav',
-    mimeType: 'audio/wav',
-    buffer: createWav(),
-  });
+  await (await chooser).setFiles(
+    names.map((name) => ({
+      name,
+      mimeType: 'audio/wav',
+      buffer: createWav(),
+    })),
+  );
 }
 
 async function run(page: Page, button: string) {
@@ -53,17 +55,65 @@ async function run(page: Page, button: string) {
   };
 }
 
-test('converts with the multi-threaded core', async ({ page }) => {
-  const messages: string[] = [];
-  page.on('console', (message) => messages.push(message.text()));
+test('converts and tags a file', async ({ page }) => {
   await page.goto('/convert');
-  await chooseFile(page);
+  await chooseFiles(page, 'tone.wav');
+  await page.getByText('Change tags or cover art').click();
+  await page.getByLabel('Title').filter({ visible: true }).fill('My title');
 
   const { name, data } = await run(page, 'Convert to MP3');
   expect(name).toBe('tone.mp3');
   expect(data.subarray(0, 3).toString()).toBe('ID3');
   expect(data.length).toBeGreaterThan(50_000);
-  expect(messages).toContain('[ffmpeg] using the multi-threaded core');
+
+  await page.goto('/retag');
+  const chooser = page.waitForEvent('filechooser');
+  await visible(page, '.file-dropzone').first().click();
+  await (await chooser).setFiles({
+    name,
+    mimeType: 'audio/mpeg',
+    buffer: data,
+  });
+  await expect(page.getByLabel('Title').filter({ visible: true })).toHaveValue(
+    'My title',
+  );
+});
+
+test('converts several files at once', async ({ page }) => {
+  await page.goto('/convert');
+  await chooseFiles(page, 'a.wav', 'b.wav', 'c.wav', 'a.wav');
+  const { name, data } = await run(page, 'Convert to MP3');
+  expect(name).toBe('converted_mp3.zip');
+  for (const file of ['a.mp3', 'b.mp3', 'c.mp3', 'a_1.mp3']) {
+    expect(data.toString('latin1')).toContain(file);
+  }
+});
+
+test('opens files that other apps share', async ({ page, browserName }) => {
+  test.skip(browserName === 'webkit', 'Playwright blocks its service worker');
+  await page.goto('/');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  // What Android sends for the share target in the manifest
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<form action="/share" method="post" enctype="multipart/form-data"><input type="file" name="files" multiple></form>',
+    );
+  });
+  const names = ['Vidéo & 2.wav', 'a.wav', '1.wav'];
+  await page.locator('form input').setInputFiles(
+    names.map((name) => ({
+      name,
+      mimeType: 'audio/wav',
+      buffer: createWav(),
+    })),
+  );
+  await page.locator('form').evaluate((form: HTMLFormElement) => form.submit());
+  await expect(visible(page, '.file-list-name')).toHaveText(names);
+  expect(new URL(page.url()).search).toBe('');
 });
 
 test('refreshing shows the latest version', async ({
@@ -97,13 +147,13 @@ test('works offline after the first use', async ({
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });
-  await chooseFile(page);
+  await chooseFiles(page, 'tone.wav');
   await page.getByRole('button', { name: 'Cut at silences' }).click();
   await expect(visible(page, '.part-list-item')).toHaveCount(2);
 
   await context.setOffline(true);
   await page.goto('/split');
-  await chooseFile(page);
+  await chooseFiles(page, 'tone.wav');
   await page.getByRole('button', { name: 'Cut at silences' }).click();
   await expect(visible(page, '.part-list-item')).toHaveCount(2);
 
